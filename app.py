@@ -1,7 +1,8 @@
 """CRAFT//GHOST window. Run: py app.py, or GhostCraft.exe (starts the app's server too, unless one already runs)."""
-import json, os, socket, sys
+import json, os, socket, sys, time
 import webview
 import server
+import updater
 
 GEOM = os.path.join(server.DATA, "window.json")
 geom = {"x": 80, "y": 80, "w": 980, "h": 640}
@@ -26,6 +27,15 @@ def port_busy():
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", server.PORT)) == 0
 
+
+updater.cleanup()
+if "--updated" in sys.argv:
+    for _ in range(60):           # the old version is closing: wait for it to let go of the port
+        if not port_busy():
+            break
+        time.sleep(0.25)
+elif not port_busy() and updater.at_launch(server.DATA):
+    os._exit(0)                   # the new version is starting in our place
 
 if not port_busy():
     server.start()

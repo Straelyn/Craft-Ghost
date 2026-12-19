@@ -7,6 +7,8 @@ Light on the game: while idle it reads cargo + industry once every 30 s; while b
 import json, subprocess, threading, time, os, sys, glob, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import engine as eng
+import updater
+from version import VERSION
 
 FROZEN = getattr(sys, "frozen", False)
 RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
@@ -357,7 +359,8 @@ class H(BaseHTTPRequestHandler):
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "item": work["item"], "loaded": work["loaded"],
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
-                "plan": work["plan"], "shopping": work["shopping"], "log": list(logbuf)[-200:]}))
+                "plan": work["plan"], "shopping": work["shopping"], "log": list(logbuf)[-200:],
+                "version": VERSION, "update": (updater.state["available"] or {}).get("tag")}))
         if path == "/targets":
             if not ensure_loaded(): return self._send(200, json.dumps({"code": "not_loaded", "message": view["error"], "targets": []}))
             return self._send(200, json.dumps({"targets": E.targets()}))
@@ -408,11 +411,20 @@ class H(BaseHTTPRequestHandler):
             r = {"loaded": ensure_loaded(force=True), "error": view["error"]}
         elif cmd == "refresh":
             view["t"] = 0; r = {"ok": True}
+        elif cmd == "update":   # the Update button: never mid-task; on success the new exe starts and this one exits
+            if work["running"]:
+                r = {"error": f"stop the {work['running']} first"}
+            else:
+                err = updater.apply_now()
+                r = {"error": err} if err else {"ok": True}
+                if not err:
+                    threading.Timer(0.5, lambda: (E.stop.set(), gp.restart(), os._exit(0))).start()
         self._send(200, json.dumps(r))
 
 
 def start():
     threading.Thread(target=idle_poll, daemon=True).start()
+    threading.Thread(target=updater.watch, daemon=True, args=(DATA, lambda info: log(f"update {info['tag']} is on GitHub: click Update"))).start()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv

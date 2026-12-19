@@ -23,6 +23,10 @@ It's light on the game: one cargo read and one industry read every 30 seconds, w
 
 Your queue and settings are kept in `%LOCALAPPDATA%\GhostCraft`.
 
+## Updates
+
+The exe updates itself from this repo's newest release. At launch it downloads the new `GhostCraft.exe`, checks it against the SHA-256 GitHub publishes, swaps it in and restarts. While it runs, it checks every 3 hours and shows an **Update** button in the title bar. It never restarts on its own in the middle of a build. To turn updates off, start it with `--no-update` or put a `no-auto-update.txt` in `%LOCALAPPDATA%\GhostCraft`.
+
 ## Running from source
 
 ```

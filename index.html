@@ -33,6 +33,7 @@
   .btn.go{border-color:var(--accent);color:var(--hi)}
   .btn.stop.live{border-color:var(--bad);color:#fff;background:rgba(224,68,58,.4)}
   .btn.sm{padding:1px 6px;font-size:11px}
+  .btn.upd{border-color:#3fa66a;color:#bff3cf;background:rgba(63,166,106,.25)}
   .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
   .seg{display:inline-flex;border:1px solid var(--line2)}
   .seg button{background:#0f1418;color:var(--dim);border:none;border-right:1px solid var(--line2);padding:3px 8px;font:inherit;font-size:11px;cursor:pointer}
@@ -88,6 +89,7 @@
     <span class="stat" id="conn">starting…</span>
     <span class="sp"></span>
     <span class="stat">hold <em id="hold">–</em></span>
+    <button class="btn sm upd" id="updb" hidden title="A newer version is on GitHub: download it, check it and restart into it">Update</button>
     <button class="btn sm" id="pairb" hidden>Pair with game</button>
   </div>
   <div class="main">
@@ -245,6 +247,16 @@ function facHTML(){
     <div class="note">Builds never touch a facility set to <b>Leave alone</b>: handy when something is parked in it.</div>`;
 }
 
+// ---------- self-update ----------
+let updBusy = false;
+$('updb').onclick = async () => {
+  updBusy = true; $('updb').disabled = true; $('updb').textContent = 'Updating…';
+  let r = {};
+  try{ r = await (await fetch('/act', {method:'POST', body: JSON.stringify({cmd:'update'})})).json(); }catch(e){ r = {error: 'app not reachable'}; }
+  if (r.error){ updBusy = false; $('updb').disabled = false; $('updb').textContent = 'Update (retry)'; msg(r.error, 'bad'); }
+  else msg('restarting into the new version…', 'acc');
+};
+
 // ---------- state ----------
 async function poll(){
   try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
@@ -253,6 +265,9 @@ async function poll(){
   $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : (S.t ? 'connected' : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
   $('pairb').hidden = !unpaired; if (S.pairing.running) $('conn').textContent = S.pairing.status;
+  if (S.version) document.querySelector('.title b').title = 'CRAFT//GHOST v' + S.version;
+  if (!updBusy){ $('updb').hidden = !S.update; $('updb').textContent = 'Update to ' + S.update; $('updb').disabled = !!run;
+    $('updb').title = run ? 'Stop the ' + run + ' first' : 'A newer version is on GitHub: download it, check it and restart into it'; }
   $('hold').textContent = S.cargo ? fmt(S.cargo.free) + ' / ' + fmt(S.cargo.capacity) + ' m³ free' : '–';
   $('stopb').disabled = !run; $('stopb').classList.toggle('live', !!run);
   $('planb').disabled = $('buildb').disabled = !!run;
