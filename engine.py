@@ -437,6 +437,41 @@ class Engine:
         if len(queue) > 1: self.say("QUEUE DONE")
         return len(queue)
 
+    # ---------- refuel: fill the ship's tank from the fuel in cargo (the HUD fuel widget's Load) ----------
+    def refuel_all(self):
+        v = self.call("get_vitals")
+        cap, fuel = v.get("fuel_capacity") or 0, v.get("fuel") or 0
+        if not cap:
+            self.say("refuel: the game gave no fuel tank reading"); return 0
+        start = fuel
+        totals = {}
+        for i in self.call("list_cargo").get("items", []):
+            if i.get("is_fuel"):
+                t = totals.setdefault(i["type_id"], [i["type_name"], 0]); t[1] += i["quantity"]
+        if not totals:
+            self.say(f"refuel: no fuel in cargo (tank {fuel:,.0f} / {cap:,.0f})"); return 0
+        for tid, (name, qty) in sorted(totals.items(), key=lambda kv: -kv[1][1]):   # the fuel you carry most of first
+            for _ in range(20):   # a load can stop short (one tank module at a time): repeat while it gains
+                self.check()
+                if fuel >= cap - 1: break
+                r = self.call("refuel", type_id=tid, amount=0)
+                if r.get("code"):
+                    self.say(f"refuel with {name} refused: {r.get('message') or r.get('code')}"); break
+                want = r.get("requested") or 0
+                now, still = fuel, 0
+                for _ in range(15):   # the load lands a few seconds after the call (pending): wait for it, 1 read per 2 s
+                    self.wait(2)
+                    n = self.call("get_vitals").get("fuel") or now
+                    still = still + 1 if n <= now + 0.5 else 0
+                    now = n
+                    if (want and now >= fuel + want - 1) or now >= cap - 1 or (still >= 3 and now > fuel) or still >= 5: break
+                if now <= fuel + 0.5: break
+                fuel = now
+            if fuel >= cap - 1: break
+        self.say(f"refuel: tank {start:,.0f} -> {fuel:,.0f} / {cap:,.0f} kg" + ("  (full)" if fuel >= cap - 1 else ""))
+        self.read_cargo()
+        return fuel - start
+
     # ---------- scoop: pick up loose piles (ore knocked loose, salvage, cut debris pieces) ----------
     def scoop(self, rng):
         self.say(f"scooping everything loose within {rng / 1000:g} km")

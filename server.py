@@ -522,6 +522,8 @@ class H(BaseHTTPRequestHandler):
         elif cmd == "scoop":
             rng = eng.parse_range(req.get("range") or "2.5k")
             r = run("scoop", lambda: E.scoop(max(500, min(50000, rng))))
+        elif cmd == "refuel":
+            r = run("refuel", E.refuel_all)
         elif cmd == "stop":
             E.stop.set(); r = {"stopping": work["running"]}
         elif cmd == "reload":

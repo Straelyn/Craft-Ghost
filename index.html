@@ -117,6 +117,10 @@
           <span class="seg" id="scoop"><button data-r="2.5k">2.5 km</button><button data-r="5k">5 km</button><button data-r="10k">10 km</button></span>
         </div>
         <div class="row">
+          <span class="lbl">Ship fuel</span>
+          <button class="btn sm" id="refuelb" title="Load fuel from your cargo into the ship's tank until it is full (the HUD fuel widget's Load)">Refuel all</button>
+        </div>
+        <div class="row">
           <span class="lbl">Hold full</span>
           <span class="seg" id="keep"><button data-v="0" title="Drop leftovers nobody in the plan needs (Olivine, Pyroxene…) into one can">Drop leftovers</button><button data-v="1" title="Never jettison: wait for room">Keep all</button></span>
         </div>
@@ -202,6 +206,7 @@ $('planb').onclick = async () => { const r = await act({cmd:'plan'}); if (r.code
 $('buildb').onclick = async () => { if (!queue.length) return msg('the queue is empty', 'bad');
   const r = await act({cmd:'build'}); if (r.code) msg(r.message, 'bad'); else { msg('building…', 'good'); tab = 'log'; drawTabs(); } };
 $('stopb').onclick = async () => { await act({cmd:'stop'}); msg('stopping (finishes the current call)…'); };
+$('refuelb').onclick = async () => { const r = await act({cmd:'refuel'}); if (r.code) msg(r.message, 'bad'); else { msg('refueling from cargo…', 'good'); tab = 'log'; drawTabs(); } };
 $('scoop').onclick = async e => { const b = e.target.closest('button'); if (!b) return;
   const r = await act({cmd:'scoop', range:b.dataset.r}); if (r.code) msg(r.message, 'bad'); else { msg('scooping within ' + b.textContent + '…', 'good'); tab = 'log'; drawTabs(); } };
 $('keep').onclick = async e => { const b = e.target.closest('button'); if (b) { await act({cmd:'options', keep: b.dataset.v === '1'}); poll(); } };
@@ -293,6 +298,7 @@ async function poll(){
   $('stopb').disabled = !run; $('stopb').classList.toggle('live', !!run);
   $('planb').disabled = $('buildb').disabled = !!run;
   document.querySelectorAll('#scoop button').forEach(b => b.disabled = !!run);
+  $('refuelb').disabled = !!run;
   document.querySelectorAll('#keep button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === !!S.keep));
   document.querySelectorAll('#mins button').forEach(b => b.classList.toggle('on', +b.dataset.v === +S.minutes));
   if (Date.now() - qDirty > 3000) queue = S.queue;
