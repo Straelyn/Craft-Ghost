@@ -27,8 +27,8 @@ SHORTCUT_NOTE = os.path.join(server.DATA, "desktop-shortcut.json")
 
 
 def desktop_shortcut():
-    """First run of the exe: put CRAFT GHOST on the desktop. Only once: if the player deletes it, it stays gone.
-    If the exe moved since, an existing shortcut is pointed at the new place."""
+    """First run of the exe: put CRAFT GHOST on the desktop. Once per exe location: if the player deletes it, it stays gone,
+    but an exe in a new place (a fresh download) makes or re-points it."""
     if not getattr(sys, "frozen", False):
         return
     exe = sys.executable
@@ -36,9 +36,8 @@ def desktop_shortcut():
         note = json.load(open(SHORTCUT_NOTE))
     except Exception:
         note = {}
-    lnk = note.get("lnk")
-    if note.get("done") and (note.get("target") == exe or not (lnk and os.path.exists(lnk))):
-        return
+    if note.get("done") and note.get("target") == exe:
+        return      # this exe already made one: if the player deleted it, it stays gone
     ps = ("$d=[Environment]::GetFolderPath('Desktop');$p=Join-Path $d 'CRAFT GHOST.lnk';"
           "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
           "$s.TargetPath=$env:GC_EXE;$s.WorkingDirectory=(Split-Path $env:GC_EXE);$s.IconLocation=$env:GC_EXE+',0';"
