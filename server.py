@@ -98,9 +98,33 @@ class GP:
         if not exe:
             raise FileNotFoundError("game_not_found")
         self.started = time.time()
+        self.unpaired = False
         self.p = subprocess.Popen([exe, "--program", PROGRAM] + pid_args() + ["mcp"], stdin=subprocess.PIPE,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                   creationflags=NO_WINDOW)
+        err = self.err = []
+        p = self.p
+
+        def drain():                  # keep the last lines it writes to stderr (and never let that pipe fill up)
+            for line in p.stderr:
+                err.append(line); del err[:-20]
+        threading.Thread(target=drain, daemon=True).start()
+        try:
+            self._init_rpc()
+        except RuntimeError:
+            # A character that never paired this program: ghostprotocol exits at once with not_paired on stderr.
+            for _ in range(20):
+                if p.poll() is not None:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.1)
+            if "not_paired" in "".join(err):
+                self.unpaired = True
+                self.p = None
+                return
+            raise
+
+    def _init_rpc(self):
         self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
                                  "clientInfo": {"name": "craft", "version": "1"}})
         self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
@@ -127,13 +151,12 @@ class GP:
         with self.lock:
             for attempt in (1, 2):
                 try:
-                    if self.p is None or self.p.poll() is not None:
-                        self._start()
+                    if self.unpaired and time.time() - self.started < 10:   # look again only now and then
+                        return {"code": "not_paired", "message": REASONS["not_paired"]}
+                    if self.unpaired or self.p is None or self.p.poll() is not None:
+                        self.restart_nolock(); self._start()
                     if self.unpaired:
-                        if time.time() - self.started > 10:   # look again now and then (paired from elsewhere)
-                            self.restart_nolock(); self._start()
-                        if self.unpaired:
-                            return {"code": "not_paired", "message": REASONS["not_paired"]}
+                        return {"code": "not_paired", "message": REASONS["not_paired"]}
                     msg = self._rpc("tools/call", {"name": cmd, "arguments": args})
                     if "error" in msg:
                         return plain_error(dict(msg["error"]))
