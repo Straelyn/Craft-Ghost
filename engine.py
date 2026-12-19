@@ -276,21 +276,80 @@ class Engine:
         return {"items": out, "shopping": self.shopping(all_missing, items), "t": time.time()}
 
     # ---------- building ----------
+    MAX_PREVIEWS = 10      # per input: each is one light read, only when a job starts
+
+    def preview_stats(self, mod, rid, runs, ids):
+        """{(output, stat): (amount, better)} for these stacks, or None if they don't cover the job."""
+        pv = self.call("preview_recipe", module_id=mod, recipe_id=rid, runs=runs, item_ids=ids)
+        if not isinstance(pv, dict) or pv.get("code") or not pv.get("outputs"): return None
+        out = {}
+        for o in pv["outputs"]:
+            for c in o.get("changes", []):
+                m = re.search(r"[-+]?\d[\d,]*\.?\d*(?:[eE][-+]?\d+)?", str(c.get("amount", "")))
+                if m: out[(o.get("type_name"), c.get("name"))] = (float(m.group(0).replace(",", "")), c.get("better"))
+        return out
+
+    @staticmethod
+    def rank(cands):
+        """cands = [(label, ids, stats)]. Each stat is scaled 0..1 across the candidates, the right way round
+        (the game marks a change better or worse), and summed; the best total wins."""
+        keys = {k for _, _, st in cands for k in st}
+        dirs = {}
+        for k in keys:
+            for _, _, st in cands:
+                if k in st and st[k][0] != 0 and st[k][1] is not None:
+                    dirs[k] = 1 if (st[k][0] > 0) == bool(st[k][1]) else -1; break
+        def score(st):
+            t = 0.0
+            for k, d in dirs.items():
+                vals = [c[2].get(k, (0, None))[0] for c in cands]
+                lo, hi = min(vals), max(vals)
+                if hi > lo:
+                    n = (st.get(k, (0, None))[0] - lo) / (hi - lo)
+                    t += n if d > 0 else 1 - n
+            return t
+        return max(cands, key=lambda c: score(c[2])), score
+
     def pick_best(self, mod, rid, runs):
-        """Best stack per input by preview; only for inputs where a single stack covers all runs (else the game fills)."""
+        """Choose the stacks for every input so what comes out has the best stats, using the server's own preview.
+        The game blends every stack it is given in proportion to size, so for each input it compares each stack
+        that can cover the job alone, and when none can, the best ones topped up with the biggest; specific parts
+        (a Thruster Chamber stack rolls its own stats too) as well as 'any item carrying' materials."""
         full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])[0]; pick = []
+        if full.get("kind") == "refine":   # ore: just feed the biggest stacks
+            for inp in full.get("inputs_per_run", []):
+                pick += [str(s["item_id"]) for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])[:4]]
+            return pick
         for inp in full.get("inputs_per_run", []):
-            st = sorted([s for s in inp.get("stacks", []) if s["quantity"] >= inp["per_run"] * runs], key=lambda s: -s["quantity"])[:8]
-            if full.get("kind") == "refine":   # ore: just feed the biggest stacks
-                pick += [str(s["item_id"]) for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])[:4]]; continue
-            if inp.get("type_id") or len(st) < 2: continue
-            sc = []
-            for s in st:
-                pv = self.call("preview_recipe", module_id=mod, recipe_id=rid, runs=1, item_ids=[str(s["item_id"])])
-                ch = [c for o in pv.get("outputs", []) for c in o.get("changes", [])]
-                sc.append((sum(c.get("better") is True for c in ch) - sum(c.get("better") is False for c in ch), s["quantity"], s))
-            b = max(sc, key=lambda x: (x[0], x[1]))[2]
-            self.say(f"   best {inp['name'].replace('Any item carrying · ', '')}: {b['type_name']} (of {len(st)})"); pick.append(str(b["item_id"]))
+            stacks = sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])
+            if len(stacks) < 2: continue
+            need = inp["per_run"] * runs
+            name = inp["name"].replace("Any item carrying · ", "")
+            alone = [s for s in stacks if s["quantity"] >= need - 1e-9]
+            sets = [[s] for s in alone[:self.MAX_PREVIEWS]]
+            if len(sets) < self.MAX_PREVIEWS:   # stacks too small alone: each one topped up with the biggest others
+                for s in [x for x in stacks if x not in alone][:self.MAX_PREVIEWS - len(sets)]:
+                    grp, have = [s], s["quantity"]
+                    for f in stacks:
+                        if have >= need - 1e-9: break
+                        if f is not s: grp.append(f); have += f["quantity"]
+                    if have >= need - 1e-9: sets.append(grp)
+            cands = []
+            for grp in sets:
+                self.check()
+                st = self.preview_stats(mod, rid, runs, pick + [str(x["item_id"]) for x in grp])
+                if st is not None: cands.append((grp, [str(x["item_id"]) for x in grp], st))
+            if not cands: continue
+            if len(cands) == 1 or all(c[2] == cands[0][2] for c in cands):
+                pick += cands[0][1]; continue      # all the same: take the first (biggest) and move on
+            (grp, ids, st), score = self.rank(cands)
+            worst = min(cands, key=lambda c: score(c[2]))
+            num = lambda v: f"{v:+,.0f}" if abs(v) >= 100 else f"{v:+.4g}"
+            diff = "; ".join(f"{k[1]} {num(st.get(k, (0,))[0])} vs {num(worst[2].get(k, (0,))[0])}"
+                             for k in sorted(set(st) | set(worst[2])) if st.get(k, (0,))[0] != worst[2].get(k, (0,))[0])[:200]
+            what = " + ".join(f"{x['quantity']:,.4g} {x['type_name']}" for x in grp[:3]) + (" …" if len(grp) > 3 else "")
+            self.say(f"   best {name}: {what} (of {len(cands)} tried{': ' + diff if diff else ''})")
+            pick += ids
         return list(dict.fromkeys(pick))
 
     def dump_leftovers(self, items, steps, force_m3, keep):
