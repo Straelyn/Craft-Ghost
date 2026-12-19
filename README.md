@@ -23,6 +23,10 @@ It's light on the game: one cargo read and one industry read every 30 seconds, w
 
 Your queue and settings are kept in `%LOCALAPPDATA%\GhostCraft`.
 
+## Several game clients
+
+If you run more than one game client, a button for each logged-in character appears in the title bar. Click one to have the app work for that client. Its facilities, hold and plan are read again for the new ship. You can't switch while a build, plan or scoop is running, so stop it first. The app remembers your pick and follows that character after a relog. Pair each character once: select it, press **Pair with game**, and click **Allow** in that character's game window.
+
 ## Updates
 
 The exe updates itself from this repo's newest release. At launch it downloads the new `GhostCraft.exe`, checks it against the SHA-256 GitHub publishes, swaps it in and restarts. While it runs, it checks every 3 hours and shows an **Update** button in the title bar. It never restarts on its own in the middle of a build. To turn updates off, start it with `--no-update` or put a `no-auto-update.txt` in `%LOCALAPPDATA%\GhostCraft`.

@@ -98,7 +98,7 @@ class GP:
         if not exe:
             raise FileNotFoundError("game_not_found")
         self.started = time.time()
-        self.p = subprocess.Popen([exe, "--program", PROGRAM, "mcp"], stdin=subprocess.PIPE,
+        self.p = subprocess.Popen([exe, "--program", PROGRAM] + pid_args() + ["mcp"], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                                   creationflags=NO_WINDOW)
         self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
@@ -192,6 +192,87 @@ gp = GP()
 pairing = {"running": False, "status": ""}
 
 
+# ---------- several game clients: a button per logged-in character ----------
+CHAR_FILE = os.path.join(DATA, "character.txt")   # the character you picked last
+client = {"pid": None, "name": None, "list": [], "t": 0}
+
+
+def clients():
+    """Running game clients from the registry (pid checked, since a crash can leave its file), oldest first."""
+    if time.time() - client["t"] < 3:
+        return client["list"]
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    out = []
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+            if d.get("pid") and _pid_alive(d["pid"]):
+                out.append({"pid": int(d["pid"]), "name": d.get("character_name") or f"client {d['pid']}",
+                            "started": d.get("started_at") or 0})
+        except Exception:
+            pass
+    out.sort(key=lambda c: c["started"])
+    client.update(list=[{"pid": c["pid"], "name": c["name"]} for c in out], t=time.time())
+    return client["list"]
+
+
+def pick_client():
+    """Keep following the chosen character; if it logged off, take the one you used last, else the first."""
+    cl = clients()
+    if any(c["pid"] == client["pid"] for c in cl):
+        return
+    want = None
+    try:
+        want = open(CHAR_FILE, encoding="utf-8").read().strip().lower()
+    except Exception:
+        pass
+    pick = next((c for c in cl if want and c["name"].lower() == want), None) or (cl[0] if cl else None)
+    switch_client(pick["pid"] if pick else None, save=False)
+
+
+def switch_client(pid, save=True):
+    """Point Ghost Protocol at another client and forget the old ship's facilities, hold and plan."""
+    c = next((c for c in clients() if c["pid"] == pid), None)
+    if pid is not None and not c:
+        return {"code": "no_client", "message": "that game client is not running any more"}
+    if pid == client["pid"]:
+        return {"client": pid}
+    client.update(pid=pid, name=c["name"] if c else None)
+    if save and c:
+        with open(CHAR_FILE, "w", encoding="utf-8") as f:
+            f.write(c["name"])
+    try:
+        E.stop.set()                  # a task on the old client can't go on
+    except NameError:
+        pass
+    gp.restart()
+    try:
+        work.update(loaded=False, plan=None, shopping=None)
+        view.update(cargo=None, jobs=[], t=0, error=None, system=None)
+    except NameError:
+        pass                          # first pick, before the engine exists
+    return {"client": pid}
+
+
+def pid_args():
+    return ["--pid", str(client["pid"])] if client["pid"] else []
+
+
+sys_names = {}            # solar_system_id -> name (list_landmarks gives it; once per system)
+
+
+def system_name(sysid):
+    if not sysid:
+        return None
+    if sysid not in sys_names:
+        r = gp.call("list_landmarks", kind="sun")
+        if not r.get("solar_system_name"):
+            return None
+        sys_names[sysid] = r["solar_system_name"]
+    return sys_names[sysid]
+
+
 def pair():
     """Ask the game to pair this app (the player clicks Allow in the game)."""
     pairing.update(running=True, status="waiting for you to click Allow in the game…")
@@ -199,7 +280,7 @@ def pair():
         exe = find_exe()
         if not exe:
             pairing["status"] = REASONS["game_not_found"]; return
-        p = subprocess.run([exe, "--program", PROGRAM, "pair", "--scopes", SCOPES], capture_output=True, text=True,
+        p = subprocess.run([exe, "--program", PROGRAM] + pid_args() + ["pair", "--scopes", SCOPES], capture_output=True, text=True,
                            timeout=300, creationflags=NO_WINDOW)
         out = (p.stdout or "") + (p.stderr or "")
         if '"scopes"' in out and p.returncode == 0:
@@ -242,7 +323,7 @@ def log(msg):
         pass
 
 
-view = {"cargo": None, "jobs": [], "t": 0, "error": None}
+view = {"cargo": None, "jobs": [], "t": 0, "error": None, "system": None}
 
 
 def on_read(cargo=None, jobs=None):
@@ -315,8 +396,12 @@ def do_build():
 def idle_poll():
     """While nothing runs, refresh cargo + jobs every IDLE_S (the engine feeds them while it works)."""
     while True:
+        pick_client()
         if not work["running"] and time.time() - view["t"] >= IDLE_S:
             try:
+                sh = gp.call("get_ship_state")
+                if sh.get("solar_system_id"):
+                    view["system"] = system_name(sh["solar_system_id"])
                 r = gp.call("list_industry")
                 if r.get("code"):
                     view["error"] = r.get("message") or r["code"]; view["t"] = time.time()
@@ -360,7 +445,8 @@ class H(BaseHTTPRequestHandler):
                 "jobs": jobs_view(), "running": work["running"], "item": work["item"], "loaded": work["loaded"],
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": work["plan"], "shopping": work["shopping"], "log": list(logbuf)[-200:],
-                "version": VERSION, "update": (updater.state["available"] or {}).get("tag")}))
+                "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
+                "clients": clients(), "client": client["pid"], "system": view["system"]}))
         if path == "/targets":
             if not ensure_loaded(): return self._send(200, json.dumps({"code": "not_loaded", "message": view["error"], "targets": []}))
             return self._send(200, json.dumps({"targets": E.targets()}))
@@ -378,7 +464,15 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, json.dumps({"code": "bad_json"}))
         cmd = req.get("cmd")
         r = {"code": "unknown"}
-        if cmd == "pair":
+        if cmd == "client":
+            if work["running"]:
+                r = {"code": "busy", "message": f"{work['running']} is running: Stop it first"}
+            else:
+                try:
+                    r = switch_client(int(req.get("pid")))
+                except (TypeError, ValueError):
+                    r = {"code": "bad_pid"}
+        elif cmd == "pair":
             if not pairing["running"]: threading.Thread(target=pair, daemon=True).start()
             r = {"started": True}
         elif cmd == "queue_set":

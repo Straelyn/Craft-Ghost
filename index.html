@@ -40,6 +40,7 @@
   .seg button:last-child{border-right:none}
   .seg button.on{background:#1f2a31;color:var(--hi)}
   .seg button:hover{color:var(--hi)}
+  .seg.chars[hidden]{display:none} .seg.chars button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .picks{max-height:170px;overflow:auto;margin-top:4px;border:1px solid var(--line)}
   .pick{display:flex;justify-content:space-between;gap:8px;padding:2px 6px;cursor:pointer;border-bottom:1px solid rgba(29,37,43,.7)}
   .pick:hover{background:rgba(217,164,65,.14);color:var(--hi)}
@@ -86,6 +87,7 @@
 <div class="win">
   <div class="title">
     <span class="dot off" id="dot"></span><b>CRAFT//GHOST</b>
+    <span class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this app works for"></span>
     <span class="stat" id="conn">starting…</span>
     <span class="sp"></span>
     <span class="stat">hold <em id="hold">–</em></span>
@@ -257,15 +259,34 @@ $('updb').onclick = async () => {
   else msg('restarting into the new version…', 'acc');
 };
 
+// ---------- several game clients: a button per logged-in character ----------
+let charsKey = '';
+function drawChars(run){
+  const cl = S.clients || [], cur = S.client, key = JSON.stringify([cl, cur, !!run]);
+  if (key === charsKey) return;
+  charsKey = key;
+  $('chars').hidden = cl.length < 2;
+  $('chars').innerHTML = cl.map(c => `<button data-pid="${c.pid}" class="${c.pid===cur?'on':''}" ${run && c.pid!==cur ? 'disabled' : ''}
+    title="${run && c.pid!==cur ? 'Stop the ' + esc(run) + ' first' : esc(c.name) + ' (game pid ' + c.pid + ')'}">${esc(c.name)}</button>`).join('');
+}
+$('chars').onclick = async e => {
+  const b = e.target.closest('button'); if (!b || b.disabled || b.classList.contains('on')) return;
+  const r = await act({cmd:'client', pid:+b.dataset.pid});
+  if (r.code) msg(r.message || r.code, 'bad');
+  else { msg('now working for ' + b.textContent, 'acc'); targets = []; }
+  poll();
+};
+
 // ---------- state ----------
 async function poll(){
   try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
   const run = S.running;
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
-  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : (S.t ? 'connected' : 'connecting…');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
   $('pairb').hidden = !unpaired; if (S.pairing.running) $('conn').textContent = S.pairing.status;
   if (S.version) document.querySelector('.title b').title = 'CRAFT//GHOST v' + S.version;
+  drawChars(run);
   if (!updBusy){ $('updb').hidden = !S.update; $('updb').textContent = 'Update to ' + S.update; $('updb').disabled = !!run;
     $('updb').title = run ? 'Stop the ' + run + ' first' : 'A newer version is on GitHub: download it, check it and restart into it'; }
   $('hold').textContent = S.cargo ? fmt(S.cargo.free) + ' / ' + fmt(S.cargo.capacity) + ' m³ free' : '–';
