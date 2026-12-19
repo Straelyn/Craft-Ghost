@@ -63,6 +63,7 @@ class Engine:
         self.status = ""
         self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
         self._vol = {}
+        self.OFF = set()
 
     # ---------- small helpers ----------
     def wait(self, s):
@@ -79,11 +80,15 @@ class Engine:
         mods = self.call("list_modules").get("modules")
         if mods is None: raise RuntimeError("could not read the ship's modules")
         self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
+        self.OFF = set()              # fitted but offline (a powered-off ship has every module offline)
         for m in mods:
             if m["type_name"] in FAC_TYPES:
                 self.NAMES[m["module_id"]] = m.get("name") or m["type_name"]
-                if m["module_id"] not in self.skip and m.get("online", True):
+                if m["module_id"] not in self.skip:
+                    # offline ones still list their recipes, so planning works; building needs them online
                     self.FAC.setdefault(m["type_name"], []).append(m["module_id"])
+                    if not m.get("online", True):
+                        self.OFF.add(m["module_id"])
         for ft, ids in self.FAC.items():
             for r in self.call("list_recipes", module_id=ids[0]).get("recipes", []):
                 rr = self.REC.setdefault(r["recipe_id"], dict(r, facs={}))
@@ -92,6 +97,11 @@ class Engine:
             for o in r["outputs_per_run"]:
                 self.MAKES.setdefault(o["name"], []).append((rid, o["per_run"]))
         return bool(self.FAC)
+
+    def all_offline(self):
+        """True when every facility the engine would use is offline (the ship is powered off)."""
+        ids = [i for v in self.FAC.values() for i in v]
+        return bool(ids) and all(i in self.OFF for i in ids)
 
     def facilities(self):
         """Every industry module on the ship, with whether the engine uses it."""
@@ -391,7 +401,7 @@ class Engine:
             if have.get(T_OUT, 0) >= goal:
                 self.say(f"DONE: {have.get(T_OUT, 0) - start_count:.0f} x {T_OUT} built"); return True
             steps, missing, _ = self.plan(have, self.pending_of(J), t_rid, goal - have.get(T_OUT, 0))
-            idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod)}
+            idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started = 0
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
                 self.check()

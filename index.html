@@ -287,7 +287,7 @@ async function poll(){
   try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
   const run = S.running;
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
-  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
   $('pairb').hidden = !unpaired; if (S.pairing.running) $('conn').textContent = S.pairing.status;
   if (S.version) document.querySelector('.title b').title = 'CRAFT//GHOST v' + S.version;

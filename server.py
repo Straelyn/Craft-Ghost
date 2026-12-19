@@ -272,7 +272,7 @@ def switch_client(pid, save=True):
     gp.restart()
     try:
         work.update(loaded=False, plan=None, shopping=None)
-        view.update(cargo=None, jobs=[], t=0, error=None, system=None)
+        view.update(cargo=None, jobs=[], t=0, error=None, system=None, warn=None)
     except NameError:
         pass                          # first pick, before the engine exists
     return {"client": pid}
@@ -346,7 +346,8 @@ def log(msg):
         pass
 
 
-view = {"cargo": None, "jobs": [], "t": 0, "error": None, "system": None}
+view = {"cargo": None, "jobs": [], "t": 0, "error": None, "system": None, "warn": None}
+POWER_OFF = "ship is powered off, so its facilities are offline: plans work, power up to build"
 
 
 def on_read(cargo=None, jobs=None):
@@ -369,6 +370,7 @@ def ensure_loaded(force=False):
         view["error"] = str(e); return False
     work["loaded"] = ok
     if not ok: view["error"] = "no industry facilities fitted (or the game isn't paired)"
+    view["warn"] = POWER_OFF if ok and E.all_offline() else None
     return ok
 
 
@@ -407,7 +409,8 @@ def do_plan():
 
 
 def do_build():
-    if not ensure_loaded(): raise RuntimeError(view["error"])
+    if not ensure_loaded(force=True): raise RuntimeError(view["error"])     # fresh: the ship may have powered up
+    if E.all_offline(): raise RuntimeError(POWER_OFF)
     q = queue_rids()
     if not q: log("the queue is empty"); return
     done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n))
@@ -431,7 +434,7 @@ def idle_poll():
                 else:
                     on_read(jobs=r.get("modules", []))
                     E.read_cargo()
-                    if not work["loaded"]: ensure_loaded()
+                    if not work["loaded"] or view["warn"]: ensure_loaded(force=True)   # notice a power-up
             except Exception as e:
                 view["error"] = str(e); view["t"] = time.time()
         time.sleep(2)
@@ -469,7 +472,7 @@ class H(BaseHTTPRequestHandler):
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": work["plan"], "shopping": work["shopping"], "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
-                "clients": clients(), "client": client["pid"], "system": view["system"]}))
+                "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
         if path == "/targets":
             if not ensure_loaded(): return self._send(200, json.dumps({"code": "not_loaded", "message": view["error"], "targets": []}))
             return self._send(200, json.dumps({"targets": E.targets()}))
