@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CRAFT//GHOST</title>
+<style>
+  :root{
+    --bg:#07090b; --panel:rgba(14,18,21,.96); --line:#1d252b; --line2:#2a353d;
+    --text:#c9d2d8; --dim:#6f7d86; --hi:#ffffff; --accent:#d9a441; --good:#5fbf7a; --bad:#e0443a; --warn:#e8862a;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:12px/1.3 "Segoe UI",Tahoma,sans-serif}
+  body{background:radial-gradient(ellipse at 70% 10%,#12202a 0%,#07090b 60%)}
+  .win{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--panel)}
+  .title{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line2);
+    background:linear-gradient(#182026,#11171b);letter-spacing:.08em;text-transform:uppercase;font-size:11px}
+  .title b{color:var(--hi);font-weight:600}
+  .title .sp{flex:1}
+  .stat{color:var(--dim);text-transform:none;letter-spacing:0;font-variant-numeric:tabular-nums}
+  .stat em{color:var(--text);font-style:normal}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--good);display:inline-block;box-shadow:0 0 6px var(--good)}
+  .dot.off{background:var(--bad);box-shadow:0 0 6px var(--bad)}
+  .dot.busy{background:var(--accent);box-shadow:0 0 6px var(--accent)}
+  .main{flex:1;display:flex;min-height:0}
+  .left{width:340px;min-width:280px;display:flex;flex-direction:column;border-right:1px solid var(--line2)}
+  .right{flex:1;display:flex;flex-direction:column;min-width:0}
+  .sec{padding:6px 8px;border-bottom:1px solid var(--line)}
+  .lbl{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+  input[type=text]{background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:4px 6px;width:100%;font:inherit}
+  .btn{background:#162027;color:var(--text);border:1px solid var(--line2);padding:4px 10px;font:inherit;cursor:pointer}
+  .btn:hover{border-color:var(--accent);color:var(--hi)}
+  .btn:disabled{opacity:.35;cursor:default;border-color:var(--line2);color:var(--text)}
+  .btn.go{border-color:var(--accent);color:var(--hi)}
+  .btn.stop.live{border-color:var(--bad);color:#fff;background:rgba(224,68,58,.4)}
+  .btn.sm{padding:1px 6px;font-size:11px}
+  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+  .seg{display:inline-flex;border:1px solid var(--line2)}
+  .seg button{background:#0f1418;color:var(--dim);border:none;border-right:1px solid var(--line2);padding:3px 8px;font:inherit;font-size:11px;cursor:pointer}
+  .seg button:last-child{border-right:none}
+  .seg button.on{background:#1f2a31;color:var(--hi)}
+  .seg button:hover{color:var(--hi)}
+  .picks{max-height:170px;overflow:auto;margin-top:4px;border:1px solid var(--line)}
+  .pick{display:flex;justify-content:space-between;gap:8px;padding:2px 6px;cursor:pointer;border-bottom:1px solid rgba(29,37,43,.7)}
+  .pick:hover{background:rgba(217,164,65,.14);color:var(--hi)}
+  .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap}
+  .queue{flex:1;overflow:auto;padding:4px 8px}
+  .q{display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid rgba(29,37,43,.7)}
+  .q .n{width:16px;color:var(--dim);text-align:right}
+  .q .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .q.cur .nm{color:var(--accent)}
+  .q.cur .n::before{content:"\25B6";color:var(--accent)}
+  .q.cur .n span{display:none}
+  .q .qty{width:34px;text-align:center;font-variant-numeric:tabular-nums;color:var(--hi)}
+  .q.bad .nm{color:var(--bad);text-decoration:underline dotted}
+  .empty{color:var(--dim);padding:8px 0}
+  .acts{padding:8px;border-top:1px solid var(--line2);display:flex;flex-direction:column;gap:6px;background:#0c1114}
+  .tabs{display:flex;gap:1px;padding:4px 6px 0;border-bottom:1px solid var(--line2);background:#0c1013}
+  .tab{padding:4px 12px;border:1px solid var(--line);border-bottom:none;background:#10161a;color:var(--dim);cursor:pointer;font-size:11px;user-select:none}
+  .tab:hover{color:var(--text)}
+  .tab.on{background:#1a232a;color:var(--hi);border-color:var(--line2);box-shadow:inset 0 2px 0 var(--accent)}
+  .tab .c{color:var(--dim);margin-left:5px;font-size:10px}
+  .pane{flex:1;overflow:auto;padding:8px 10px}
+  table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+  th{text-align:left;color:var(--dim);font-weight:400;font-size:11px;padding:3px 6px;border-bottom:1px solid var(--line2)}
+  td{padding:3px 6px;border-bottom:1px solid rgba(29,37,43,.7);vertical-align:top}
+  td.r,th.r{text-align:right}
+  .ore{color:var(--hi);font-weight:600}
+  .alts{color:var(--dim);font-size:11px}
+  .note{color:var(--dim);margin:6px 0}
+  .ok{color:var(--good)} .bad{color:var(--bad)} .warn{color:var(--warn)} .acc{color:var(--accent)}
+  .item{margin-bottom:10px}
+  .item h4{margin:0 0 3px;color:var(--hi);font-weight:600;font-size:12px}
+  .step{color:var(--text);white-space:nowrap}
+  .step .k{display:inline-block;width:52px;color:var(--dim)}
+  .step .f{color:var(--dim)}
+  .log{font:11px/1.35 Consolas,monospace;white-space:pre-wrap;color:#aeb9c0}
+  .log .done{color:var(--good)} .log .stuck{color:var(--bad)} .log .q{color:var(--accent);border:none;display:inline}
+  .msg{color:var(--dim);min-height:15px;font-size:11px}
+  .msg.bad{color:var(--bad)} .msg.good{color:var(--good)}
+  tr.parked td{color:var(--dim);font-style:italic}
+  .state-running{color:var(--accent)} .state-ready{color:var(--good)}
+</style>
+</head>
+<body>
+<div class="win">
+  <div class="title">
+    <span class="dot off" id="dot"></span><b>CRAFT//GHOST</b>
+    <span class="stat" id="conn">starting…</span>
+    <span class="sp"></span>
+    <span class="stat">hold <em id="hold">–</em></span>
+    <button class="btn sm" id="pairb" hidden>Pair with game</button>
+  </div>
+  <div class="main">
+    <div class="left">
+      <div class="sec">
+        <div class="lbl" style="margin-bottom:3px">Add to queue · click an item</div>
+        <input type="text" id="find" placeholder="Find what to build: Thruster, Lens Rack, Anchor…" autocomplete="off">
+        <div class="picks" id="picks"></div>
+      </div>
+      <div class="sec row" style="justify-content:space-between">
+        <span class="lbl">Queue · built top to bottom</span>
+        <button class="btn sm" id="qclear">Clear</button>
+      </div>
+      <div class="queue" id="queue"></div>
+      <div class="acts">
+        <div class="row">
+          <button class="btn go" id="planb" title="Plan the whole queue and list the ore to mine (starts nothing)">Plan + shopping list</button>
+          <button class="btn go" id="buildb" title="Build the queue, top to bottom">Build queue</button>
+          <button class="btn stop" id="stopb" disabled>Stop</button>
+        </div>
+        <div class="row">
+          <span class="lbl">Scoop loose piles within</span>
+          <span class="seg" id="scoop"><button data-r="2.5k">2.5 km</button><button data-r="5k">5 km</button><button data-r="10k">10 km</button></span>
+        </div>
+        <div class="row">
+          <span class="lbl">Hold full</span>
+          <span class="seg" id="keep"><button data-v="0" title="Drop leftovers nobody in the plan needs (Olivine, Pyroxene…) into one can">Drop leftovers</button><button data-v="1" title="Never jettison: wait for room">Keep all</button></span>
+        </div>
+        <div class="row">
+          <span class="lbl">Give up after</span>
+          <span class="seg" id="mins"><button data-v="60">1 h</button><button data-v="240">4 h</button><button data-v="480">8 h</button><button data-v="1440">24 h</button></span>
+        </div>
+        <div class="msg" id="msg"></div>
+      </div>
+    </div>
+    <div class="right">
+      <div class="tabs" id="tabs">
+        <div class="tab on" data-t="shop">Shopping list<span class="c" id="c-shop"></span></div>
+        <div class="tab" data-t="plan">Plan</div>
+        <div class="tab" data-t="fac">Facilities<span class="c" id="c-fac"></span></div>
+        <div class="tab" data-t="log">Log</div>
+      </div>
+      <div class="pane" id="pane"></div>
+    </div>
+  </div>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt = (n, d=0) => Number(n).toLocaleString('en-US', {maximumFractionDigits:d, minimumFractionDigits:d});
+const tons = kg => kg >= 1000 ? fmt(kg/1000, 1) + ' t' : fmt(kg) ;
+let S = null, targets = [], tab = 'shop', queue = [], qDirty = 0;
+
+async function act(body){
+  try{ return await (await fetch('/act', {method:'POST', body:JSON.stringify(body)})).json(); }
+  catch(e){ return {code:'offline', message:'app not reachable'}; }
+}
+function msg(t, cls=''){ const m = $('msg'); m.textContent = t || ''; m.className = 'msg ' + cls; }
+
+// ---------- picker ----------
+async function loadTargets(){
+  const r = await (await fetch('/targets')).json();
+  targets = r.targets || []; drawPicks();
+  if (r.code) msg(r.message || r.code, 'bad');
+}
+function drawPicks(){
+  const f = $('find').value.trim().toLowerCase();
+  const list = targets.filter(t => !f || t.name.toLowerCase().includes(f) || t.recipe.toLowerCase().includes(f)).slice(0, 80);
+  $('picks').innerHTML = list.length ? list.map(t => `<div class="pick" data-n="${esc(t.name)}"><span>${esc(t.name)}</span><i>${esc(t.facs.join(' / '))}</i></div>`).join('')
+    : `<div class="empty" style="padding:4px 6px">${targets.length ? 'nothing matches' : 'loading what this ship can build…'}</div>`;
+}
+$('find').oninput = drawPicks;
+$('find').onkeydown = e => { if (e.key === 'Enter'){ const p = document.querySelector('.pick'); if (p) addQ(p.dataset.n); } };
+$('picks').onclick = e => { const p = e.target.closest('.pick'); if (p) addQ(p.dataset.n); };
+
+// ---------- queue ----------
+function addQ(name){
+  const last = queue[queue.length-1];
+  if (last && last.name === name) last.qty++; else queue.push({name, qty:1});
+  saveQ();
+}
+async function saveQ(){ qDirty = Date.now(); drawQ(); const r = await act({cmd:'queue_set', queue}); if (r.queue) queue = r.queue; drawQ(); }
+function drawQ(){
+  const known = new Set(targets.map(t => t.name));
+  const cur = S && S.running === 'build' ? S.item : null;
+  $('queue').innerHTML = queue.length ? queue.map((q, i) => `
+    <div class="q ${i === cur ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
+      <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
+      <button class="btn sm" data-a="dn" title="One fewer">−</button><span class="qty">${q.qty}</span><button class="btn sm" data-a="up" title="One more">+</button>
+      <button class="btn sm" data-a="mu" title="Move up">▲</button><button class="btn sm" data-a="md" title="Move down">▼</button>
+      <button class="btn sm" data-a="rm" title="Remove">✕</button></div>`).join('')
+    : '<div class="empty">Empty. Pick something above to build.</div>';
+}
+$('queue').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const i = +b.closest('.q').dataset.i, a = b.dataset.a;
+  if (a === 'up') queue[i].qty++;
+  if (a === 'dn') { if (queue[i].qty > 1) queue[i].qty--; else queue.splice(i, 1); }
+  if (a === 'rm') queue.splice(i, 1);
+  if (a === 'mu' && i > 0) [queue[i-1], queue[i]] = [queue[i], queue[i-1]];
+  if (a === 'md' && i < queue.length-1) [queue[i+1], queue[i]] = [queue[i], queue[i+1]];
+  saveQ();
+};
+$('qclear').onclick = () => { queue = []; saveQ(); };
+
+// ---------- actions ----------
+$('planb').onclick = async () => { const r = await act({cmd:'plan'}); if (r.code) msg(r.message, 'bad'); else { msg('planning…'); tab = 'shop'; drawTabs(); } };
+$('buildb').onclick = async () => { if (!queue.length) return msg('the queue is empty', 'bad');
+  const r = await act({cmd:'build'}); if (r.code) msg(r.message, 'bad'); else { msg('building…', 'good'); tab = 'log'; drawTabs(); } };
+$('stopb').onclick = async () => { await act({cmd:'stop'}); msg('stopping (finishes the current call)…'); };
+$('scoop').onclick = async e => { const b = e.target.closest('button'); if (!b) return;
+  const r = await act({cmd:'scoop', range:b.dataset.r}); if (r.code) msg(r.message, 'bad'); else { msg('scooping within ' + b.textContent + '…', 'good'); tab = 'log'; drawTabs(); } };
+$('keep').onclick = async e => { const b = e.target.closest('button'); if (b) { await act({cmd:'options', keep: b.dataset.v === '1'}); poll(); } };
+$('mins').onclick = async e => { const b = e.target.closest('button'); if (b) { await act({cmd:'options', minutes: +b.dataset.v}); poll(); } };
+$('pairb').onclick = async () => { await act({cmd:'pair'}); msg('click Allow in the game…'); };
+$('tabs').onclick = e => { const t = e.target.closest('.tab'); if (t) { tab = t.dataset.t; drawTabs(); } };
+$('pane').onclick = async e => { const b = e.target.closest('button[data-park]'); if (!b) return;
+  const r = await act({cmd:'park', module_id: +b.dataset.park, on: b.dataset.on === '1'}); if (r.note) msg(r.note); poll(); };
+
+// ---------- right panes ----------
+function drawTabs(){
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.t === tab));
+  const p = $('pane'); if (!S) return;
+  if (tab === 'shop') p.innerHTML = shopHTML();
+  if (tab === 'plan') p.innerHTML = planHTML();
+  if (tab === 'fac') p.innerHTML = facHTML();
+  if (tab === 'log'){ const atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 30;
+    p.innerHTML = `<div class="log">${S.log.map(l => { const c = /DONE/.test(l) ? 'done' : /STUCK|failed|refused/.test(l) ? 'stuck' : /=====/.test(l) ? 'q' : '';
+      return `<span class="${c}">${esc(l)}</span>`; }).join('\n') || '<span class="empty">nothing yet</span>'}</div>`;
+    if (atEnd) p.scrollTop = p.scrollHeight; }
+}
+function shopHTML(){
+  const sh = S.shopping;
+  if (!sh) return `<div class="note">Press <b>Plan + shopping list</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
+  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: you carry enough for the whole queue.</div>`;
+  let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
+  for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
+    <td>${esc(o.rocks)}</td><td>${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
+    ${o.alts.length ? `<div class="alts">or instead: ${o.alts.map(a => esc(a.ore) + ' ~' + fmt(a.units)).join(', ')}</div>` : ''}</td></tr>`;
+  for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
+  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>`;
+}
+function planHTML(){
+  if (!S.plan) return `<div class="note">No plan yet: press <b>Plan + shopping list</b>.</div>`;
+  return S.plan.items.map((it, i) => `<div class="item"><h4>${i+1}. ${it.qty} × ${esc(it.name)}</h4>
+    ${it.steps.map(s => `<div class="step">${'&nbsp;&nbsp;'.repeat(s.depth*2)}<span class="k">${esc(s.kind)}</span>${esc(s.name)} ×${fmt(s.runs)} <span class="f">[${esc(s.facs.join(' / '))}]</span></div>`).join('')}
+    ${it.missing.length ? it.missing.map(m => `<div class="bad">short: ${esc(m.what)} ${fmt(m.short, 1)} <span class="alts">(${esc(m.hint)})</span></div>`).join('') : '<div class="ok">nothing missing</div>'}</div>`).join('');
+}
+function facHTML(){
+  if (!S.jobs.length) return `<div class="note">${S.error ? esc(S.error) : 'reading facilities…'}</div>`;
+  return `<table><tr><th>Facility</th><th>State</th><th>Making</th><th class="r">Left</th><th></th></tr>` + S.jobs.map(j => `
+    <tr class="${j.parked ? 'parked' : ''}"><td>${esc(j.name)}</td><td class="state-${esc(j.state)}">${j.parked ? 'left alone' : esc(j.state)}</td>
+    <td>${esc(j.makes)}</td><td class="r">${j.left ? fmt(j.left) + ' s' : ''}</td>
+    <td class="r"><button class="btn sm" data-park="${j.module_id}" data-on="${j.parked ? 0 : 1}" title="${j.parked ? 'Let builds use it again' : 'Builds never touch it (something parked in it)'}">${j.parked ? 'Use' : 'Leave alone'}</button></td></tr>`).join('') + `</table>
+    <div class="note">Builds never touch a facility set to <b>Leave alone</b>: handy when something is parked in it.</div>`;
+}
+
+// ---------- state ----------
+async function poll(){
+  try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
+  const run = S.running;
+  $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : (S.t ? 'connected' : 'connecting…');
+  const unpaired = /not paired|Pair/.test(S.error || '');
+  $('pairb').hidden = !unpaired; if (S.pairing.running) $('conn').textContent = S.pairing.status;
+  $('hold').textContent = S.cargo ? fmt(S.cargo.free) + ' / ' + fmt(S.cargo.capacity) + ' m³ free' : '–';
+  $('stopb').disabled = !run; $('stopb').classList.toggle('live', !!run);
+  $('planb').disabled = $('buildb').disabled = !!run;
+  document.querySelectorAll('#scoop button').forEach(b => b.disabled = !!run);
+  document.querySelectorAll('#keep button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === !!S.keep));
+  document.querySelectorAll('#mins button').forEach(b => b.classList.toggle('on', +b.dataset.v === +S.minutes));
+  if (Date.now() - qDirty > 3000) queue = S.queue;
+  $('c-shop').textContent = S.shopping ? (S.shopping.ores.length + S.shopping.cant.length || '✓') : '';
+  $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
+  if (!targets.length && S.loaded) loadTargets();
+  drawQ(); drawTabs();
+}
+drawPicks(); poll(); setInterval(poll, 2000);
+</script>
+</body>
+</html>

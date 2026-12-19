@@ -1,0 +1,412 @@
+"""CRAFT//GHOST engine: tell it what you want, it works out the whole chain and builds the best version.
+
+Used by the app (server.py) and by the command line (ghost-protocol/craft.py). It only talks to the game through
+the `call(cmd, **args)` it is given (Ghost Protocol), and keeps reads light: one cargo read + one industry read per
+round, rounds 30 s apart (faster polling made the game stutter).
+
+Every round of a build:
+  1. collect finished jobs
+  2. plan from what is in cargo + what running jobs will make: target -> parts -> materials -> ore
+  3. start every step that can run now on an idle facility, deepest first (refining before printing),
+     picking the best input stacks by preview (always build the best version)
+  4. stop when the target is in cargo, or when nothing can move and ore is missing (it says which)
+When a collect is refused for room, leftovers nobody in the plan needs (Olivine, Pyroxene...) go into ONE can.
+"""
+import json, math, re, time, threading
+
+FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
+JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
+ROUND_S = 30
+TAKE_M = 2200          # take (the harpoon) reaches about this far; fly closer to anything beyond it
+POCKET = "pockets inside other rocks (find with the Analyzer)"
+# Which rocks hold each regolith (from the game's type data, Cycle 8).
+ROCKS = {"Bloom": "Ingot", "Brimstone": "Murk", "Pyroxenite": "Spar, Rind", "Fieldstone": "Flint, Spall",
+         "Bitumen": "Pitch, Tinder", "Peridotite": "Marrow", "Greenstone": "Mire, Scale", "Basalt": "Glaze",
+         "Inkstone": "Bone, Char, Ember, Grist, Soot",
+         "Noble": POCKET, "Clinker": POCKET, "Hoarfrost": POCKET, "Floe": POCKET}
+
+
+class Stopped(Exception):
+    pass
+
+
+def parse_range(x):
+    x = str(x).strip().lower().replace("km", "k").replace(" ", "")
+    return float(x[:-1]) * 1000 if x.endswith("k") else float(x)
+
+
+def parse_target(t):
+    """'Thruster x2', '2x Thruster', '2 Thruster' -> (name, 2); 'Thruster' -> (name, None)."""
+    t = t.strip()
+    m = re.match(r"^(.*?)\s*[xX×]\s*(\d+)$", t)
+    if m: return m.group(1), int(m.group(2))
+    m = re.match(r"^(\d+)\s*[xX×]?\s+(.*)$", t) or re.match(r"^(\d+)[xX×](.*)$", t)
+    if m: return m.group(2).strip(), int(m.group(1))
+    return t, None
+
+
+def is_pile(o):
+    """Loose things take picks up: ore piles (Asteroid/Commodity category, not whole rocks) and salvage.
+    Jet cans and wrecks are left alone (they are looted, and your own cans hold leftovers dropped on purpose)."""
+    cat, grp = o.get("category_name"), o.get("group_name")
+    if cat in ("Asteroid", "Commodity") and grp not in ("Asteroid", "Cuttable Container Debris", "Rift"):
+        return True
+    return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
+
+
+class Engine:
+    def __init__(self, call, log=print, skip=(), on_read=None):
+        self.call, self.log = call, log
+        self.skip = {int(s) for s in skip}          # facilities left alone (something parked in them)
+        self.on_read = on_read or (lambda **kw: None)   # the app shows the engine's own reads (no extra polling)
+        self.stop = threading.Event()
+        self.status = ""
+        self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
+        self._vol = {}
+
+    # ---------- small helpers ----------
+    def wait(self, s):
+        if self.stop.wait(s): raise Stopped()
+
+    def check(self):
+        if self.stop.is_set(): raise Stopped()
+
+    def say(self, *a):
+        self.log(" ".join(str(x) for x in a))
+
+    # ---------- recipe index: one list_recipes per facility type ----------
+    def load(self):
+        mods = self.call("list_modules").get("modules")
+        if mods is None: raise RuntimeError("could not read the ship's modules")
+        self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
+        for m in mods:
+            if m["type_name"] in FAC_TYPES:
+                self.NAMES[m["module_id"]] = m.get("name") or m["type_name"]
+                if m["module_id"] not in self.skip and m.get("online", True):
+                    self.FAC.setdefault(m["type_name"], []).append(m["module_id"])
+        for ft, ids in self.FAC.items():
+            for r in self.call("list_recipes", module_id=ids[0]).get("recipes", []):
+                rr = self.REC.setdefault(r["recipe_id"], dict(r, facs={}))
+                rr["facs"][ft] = r.get("max_runs", 1)
+        for rid, r in self.REC.items():
+            for o in r["outputs_per_run"]:
+                self.MAKES.setdefault(o["name"], []).append((rid, o["per_run"]))
+        return bool(self.FAC)
+
+    def facilities(self):
+        """Every industry module on the ship, with whether the engine uses it."""
+        return [{"module_id": mid, "name": n, "used": any(mid in v for v in self.FAC.values()), "parked": mid in self.skip}
+                for mid, n in self.NAMES.items()]
+
+    def targets(self):
+        """What can be built here (not refining), for the picker."""
+        out = {}
+        for rid, r in self.REC.items():
+            if r["kind"] == "refine": continue
+            n = self.out_name(rid)
+            out.setdefault(n, {"name": n, "rid": rid, "recipe": r["name"], "kind": r["kind"], "facs": list(r["facs"])})
+        return sorted(out.values(), key=lambda x: x["name"].lower())
+
+    def out_name(self, rid):
+        return self.REC[rid]["outputs_per_run"][0]["name"]
+
+    def find_target(self, q):
+        ql = q.lower().strip()
+        for rid, r in self.REC.items():          # exact recipe or output name first
+            if r["kind"] != "refine" and (r["name"].lower() == ql or any(o["name"].lower() == ql for o in r["outputs_per_run"])):
+                return rid
+        hits = [rid for rid, r in self.REC.items() if r["kind"] != "refine" and
+                ql in (r["name"] + " " + " ".join(o["name"] for o in r["outputs_per_run"])).lower()]
+        if len(hits) == 1: return hits[0]
+        if hits:
+            raise ValueError(f"'{q}' matches {len(hits)} recipes: " + ", ".join(sorted(self.REC[h]["name"] for h in hits)[:20]))
+        raise ValueError(f"no recipe on this ship makes '{q}'")
+
+    # ---------- reads ----------
+    def read_cargo(self):
+        c = self.call("list_cargo")
+        items = c.get("items", [])
+        have = {}
+        for i in items: have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
+        cs = c.get("containers", [])
+        self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
+        return items, have
+
+    def read_jobs(self):
+        mods = self.call("list_industry").get("modules", [])
+        self.on_read(jobs=mods)
+        return {m["module_id"]: m.get("job") for m in mods}
+
+    # ---------- planner ----------
+    def plan(self, have, pending, t_rid, qty, avail=None):
+        """Walk target -> inputs against cargo+pending (or an avail carried over from earlier queue items).
+        Returns steps [(depth, rid, runs)], missing [(what, short, hint, ref)] and what is left over (avail)."""
+        REC, MAKES = self.REC, self.MAKES
+        if avail is None:
+            avail = dict(have)
+            for k, v in pending.items(): avail[k] = avail.get(k, 0) + v
+        else:
+            avail = dict(avail)
+        steps, missing = [], []
+
+        def take(name, q):
+            t = min(avail.get(name, 0), q); avail[name] = avail.get(name, 0) - t; return q - t
+
+        def need_item(name, q, d):
+            short = take(name, q)
+            if short <= 1e-6: return
+            opts = [(rid, per) for rid, per in MAKES.get(name, []) if REC[rid]["kind"] != "refine"]
+            if not opts or d > 8: missing.append((name, short, "no recipe on this ship", None)); return
+            rid, per = max(opts, key=lambda x: x[1])
+            runs = math.ceil(short / per); steps.append((d, rid, runs))
+            for o in REC[rid]["outputs_per_run"]:      # extra output beyond what we needed is available to others
+                if o["name"] == name: avail[name] = avail.get(name, 0) + runs * per - short
+            need_inputs(rid, runs, d + 1)
+
+        def need_material(inp, q, d):
+            quals = [t["type_name"] for t in inp.get("qualifying_types", [])]
+            short = q
+            for n in sorted(quals, key=lambda n: -avail.get(n, 0)):
+                if short <= 1e-6: break
+                short = take(n, short)
+            if short <= 1e-6: return
+            ref = []          # refine ore that yields a qualifying material, best yield first
+            for rid, r in REC.items():
+                if r["kind"] != "refine": continue
+                y = sum(o["per_run"] for o in r["outputs_per_run"] if o["name"] in quals)
+                if y > 0: ref.append((y, rid, r["inputs_per_run"][0]["name"]))
+            for y, rid, ore in sorted(ref, reverse=True):
+                if short <= 1e-6: break
+                n = min(int(avail.get(ore, 0)), math.ceil(short / y))
+                if n <= 0: continue
+                avail[ore] -= n; steps.append((d, rid, n)); short -= n * y
+            if short > 1e-6:   # a qualifying item that is printed, not refined (e.g. Coolant gel)
+                made = [n for n in quals if any(REC[rid]["kind"] != "refine" for rid, _ in MAKES.get(n, []))]
+                if made:
+                    n = max(made, key=lambda n: max(p for rid, p in MAKES[n] if REC[rid]["kind"] != "refine"))
+                    avail[n] = 0; need_item(n, short, d); return
+            if short > 1e-6:
+                ores = sorted({ore for y, rid, ore in sorted(ref, reverse=True)[:4]})
+                missing.append((inp["name"].replace("Any item carrying · ", ""), short,
+                                "mine/refine: " + ", ".join(ores) if ores else "no refine gives it", ref))
+
+        def need_inputs(rid, runs, d):
+            for inp in REC[rid]["inputs_per_run"]:
+                q = inp["per_run"] * runs
+                if inp.get("type_id"): need_item(inp["name"], q, d)
+                else: need_material(inp, q, d)
+
+        runs = math.ceil(qty / REC[t_rid]["outputs_per_run"][0]["per_run"])
+        steps.append((0, t_rid, runs)); need_inputs(t_rid, runs, 1)
+        return steps, missing, avail
+
+    def can_run(self, rid, have):
+        """How many runs the cargo covers right now (not counting pending)."""
+        n = 10 ** 9
+        for inp in self.REC[rid]["inputs_per_run"]:
+            if inp.get("type_id"): h = have.get(inp["name"], 0)
+            else: h = sum(have.get(t["type_name"], 0) for t in inp.get("qualifying_types", []))
+            n = min(n, int(h // inp["per_run"]) if inp["per_run"] > 0 else n)
+        return n
+
+    @staticmethod
+    def pending_of(J):
+        p = {}
+        for j in J.values():
+            if j and j.get("state") != "ready":
+                for m in j.get("makes", []): p[m["type_name"]] = p.get(m["type_name"], 0) + m["quantity"]
+        return p
+
+    # ---------- shopping list ----------
+    def unit_m3(self, ore, items):
+        """m3 per unit of an ore: from a stack in cargo, else Show Info."""
+        if ore in self._vol: return self._vol[ore]
+        st = [i for i in items if i["type_name"] == ore and i["quantity"] > 0]
+        if st:
+            self._vol[ore] = st[0].get("volume", 0) / st[0]["quantity"]; return self._vol[ore]
+        rid = next((rid for rid, r in self.REC.items() if r["kind"] == "refine" and r["inputs_per_run"][0]["name"] == ore), None)
+        tid = self.REC[rid]["inputs_per_run"][0].get("type_id") if rid else None
+        v = None
+        if tid:
+            for a in self.call("show_info", type_id=tid).get("attributes", []):
+                if a.get("name") == "Volume": v = a.get("raw")
+        self._vol[ore] = v
+        return v
+
+    def shopping(self, missing, items):
+        """Ore to mine for everything still short, after what is in cargo. One unit of ore gives all its
+        materials at once, so pick the fewest ores that cover every shortfall: rocks you can see first
+        (pocket ores like Noble only when nothing else gives it), then the ore covering most shortfalls."""
+        need, cant = [], []
+        for what, short, hint, ref in missing:
+            (need if ref else cant).append((what, short, {ore: y for y, rid, ore in ref} if ref else {}))
+        picks = []
+        while need:
+            cands = {ore for _, _, ys in need for ore in ys}
+
+            def score(ore):
+                cov = [(w, sh, ys) for w, sh, ys in need if ore in ys]
+                units = max(math.ceil(sh / ys[ore]) for w, sh, ys in cov)
+                return (ROCKS.get(ore, "") != POCKET and ore in ROCKS, len(cov), -units), cov, units
+            ore = max(sorted(cands), key=lambda o: score(o)[0]); _, cov, units = score(ore)
+            alt = {}
+            for w, sh, ys in cov:
+                for o2 in sorted(ys, key=lambda o: -ys[o])[:3]:
+                    if o2 != ore: alt[o2] = max(alt.get(o2, 0), math.ceil(sh / ys[o2]))
+            v = self.unit_m3(ore, items)
+            picks.append({"ore": ore, "units": units, "m3": units * v if v else None,
+                          "rocks": ROCKS.get(ore, "salvage / other sources"),
+                          "covers": [{"what": w, "short": sh} for w, sh, ys in cov],
+                          "alts": [{"ore": o2, "units": u} for o2, u in sorted(alt.items(), key=lambda kv: kv[1])]})
+            need = [n for n in need if ore not in n[2]]
+        return {"ores": picks, "cant": [{"what": w, "short": sh} for w, sh, _ in cant]}
+
+    # ---------- plan a whole queue against one cargo ----------
+    def plan_queue(self, queue):
+        """queue = [(rid, qty)]. Earlier items use things up first; the shopping list covers what is left short."""
+        items, have = self.read_cargo(); J = self.read_jobs()
+        avail, all_missing, out = None, [], []
+        for rid, qty in queue:
+            steps, missing, avail = self.plan(have, self.pending_of(J), rid, qty, avail)
+            out.append({"rid": rid, "qty": qty, "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
+                        "steps": [{"depth": d, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": n,
+                                   "facs": list(self.REC[r]["facs"])} for d, r, n in sorted(steps, key=lambda s: -s[0])],
+                        "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing]})
+            all_missing += missing
+        return {"items": out, "shopping": self.shopping(all_missing, items), "t": time.time()}
+
+    # ---------- building ----------
+    def pick_best(self, mod, rid, runs):
+        """Best stack per input by preview; only for inputs where a single stack covers all runs (else the game fills)."""
+        full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])[0]; pick = []
+        for inp in full.get("inputs_per_run", []):
+            st = sorted([s for s in inp.get("stacks", []) if s["quantity"] >= inp["per_run"] * runs], key=lambda s: -s["quantity"])[:8]
+            if full.get("kind") == "refine":   # ore: just feed the biggest stacks
+                pick += [str(s["item_id"]) for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])[:4]]; continue
+            if inp.get("type_id") or len(st) < 2: continue
+            sc = []
+            for s in st:
+                pv = self.call("preview_recipe", module_id=mod, recipe_id=rid, runs=1, item_ids=[str(s["item_id"])])
+                ch = [c for o in pv.get("outputs", []) for c in o.get("changes", [])]
+                sc.append((sum(c.get("better") is True for c in ch) - sum(c.get("better") is False for c in ch), s["quantity"], s))
+            b = max(sc, key=lambda x: (x[0], x[1]))[2]
+            self.say(f"   best {inp['name'].replace('Any item carrying · ', '')}: {b['type_name']} (of {len(st)})"); pick.append(str(b["item_id"]))
+        return list(dict.fromkeys(pick))
+
+    def dump_leftovers(self, items, steps, force_m3, keep):
+        if keep: self.say("hold full and Keep leftovers is on: waiting for room"); return
+        needed = set()
+        for _, rid, _ in steps:
+            for inp in self.REC[rid]["inputs_per_run"]:
+                needed.add(inp["name"]); needed.update(t["type_name"] for t in inp.get("qualifying_types", []))
+        junk = [i for i in items if i["type_name"] in JUNK and i["type_name"] not in needed]
+        vol = sum(i.get("volume", 0) for i in junk)
+        if not junk or vol < force_m3: self.say(f"hold full: only {vol:.0f} m3 of leftovers to drop, need {force_m3:.0f}"); return
+        r = self.call("jettison", item_ids=[str(i["item_id"]) for i in junk])
+        self.say(f"hold full: jettisoned {len(junk)} leftover stacks ({vol:.0f} m3) into one can" if not r.get("code")
+                 else "jettison refused: " + str(r.get("message"))[:120])
+
+    def build(self, t_rid, qty, minutes=240, keep=False):
+        """Build qty of the target. True when done, False when stuck or out of time (Stopped when told to stop)."""
+        T_OUT = self.out_name(t_rid)
+        items, have = self.read_cargo()
+        start_count = have.get(T_OUT, 0); goal = start_count + qty
+        self.say(f"target: {qty} x {T_OUT} (recipe {t_rid} '{self.REC[t_rid]['name']}'), have {start_count:.0f}")
+        end = time.time() + minutes * 60
+        while True:
+            self.check()
+            J = self.read_jobs()
+            collected = False
+            for mod, j in J.items():
+                if mod in self.skip or not j or j.get("state") != "ready": continue
+                r = self.call("collect_output", module_id=mod)
+                if r.get("code"):
+                    m = re.search(r"""["']required["']\s*:\s*([\d.]+)""", json.dumps(r))   # m3 the game says it needs
+                    req = float(m.group(1)) if m else 50
+                    self.dump_leftovers(items, self.plan(have, {}, t_rid, qty)[0], req, keep)
+                else:
+                    collected = True
+                    self.say("collected", ", ".join(f"{m['quantity']:.0f} {m['type_name']}" for m in j.get("makes", [])[:3]))
+            if collected: J = self.read_jobs()
+            items, have = self.read_cargo()
+            if have.get(T_OUT, 0) >= goal:
+                self.say(f"DONE: {have.get(T_OUT, 0) - start_count:.0f} x {T_OUT} built"); return True
+            steps, missing, _ = self.plan(have, self.pending_of(J), t_rid, goal - have.get(T_OUT, 0))
+            idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod)}
+            started = 0
+            for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
+                self.check()
+                r = self.REC[rid]
+                n = min(runs, self.can_run(rid, have))
+                if n <= 0: continue
+                for ft, mx in r["facs"].items():
+                    mods_free = [m for m in self.FAC.get(ft, []) if m in idle]
+                    if not mods_free: continue
+                    mod = mods_free[0]; k = min(n, mx)
+                    res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=self.pick_best(mod, rid, k))
+                    if res.get("started"):
+                        self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
+                        for inp in r["inputs_per_run"]:      # book the inputs so the next step this round doesn't count them
+                            if inp.get("type_id"): have[inp["name"]] = have.get(inp["name"], 0) - inp["per_run"] * k
+                            else:
+                                q = inp["per_run"] * k
+                                for t in inp.get("qualifying_types", []):
+                                    u = min(have.get(t["type_name"], 0), q); have[t["type_name"]] = have.get(t["type_name"], 0) - u; q -= u
+                    else:
+                        self.say(f"{r['name']} x{k} refused: {str(res.get('message') or res)[:160]}")
+                    break
+            running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip) or started
+            if not running and missing:
+                self.say("STUCK - nothing can run. Short:")
+                for w, sh, h, _ in missing: self.say(f"   {w}: {sh:,.1f} ({h})")
+                self.last_shopping = self.shopping(missing, items)
+                return False
+            if time.time() > end: self.say("time up"); return False
+            left = [j.get("seconds_left") or ROUND_S for j in J.values() if j and j.get("state") != "ready"]
+            self.wait(max(5, min(ROUND_S, (min(left) + 2) if left else ROUND_S)))
+
+    def run_queue(self, queue, minutes=240, keep=False, on_item=None):
+        """queue = [(rid, qty)], built in order; stops at the first one that gets stuck. Returns how many finished."""
+        self.last_shopping = None
+        for n, (rid, qty) in enumerate(queue):
+            if on_item: on_item(n)
+            if len(queue) > 1: self.say(f"===== queue {n + 1}/{len(queue)}: {qty} x {self.out_name(rid)} =====")
+            if not self.build(rid, qty, minutes, keep):
+                rest = queue[n + 1:]
+                if rest: self.say("queue stopped; not started: " + ", ".join(f"{q} x {self.out_name(r)}" for r, q in rest))
+                return n
+        if len(queue) > 1: self.say("QUEUE DONE")
+        return len(queue)
+
+    # ---------- scoop: pick up loose piles (ore knocked loose, salvage, cut debris pieces) ----------
+    def scoop(self, rng):
+        self.say(f"scooping everything loose within {rng / 1000:g} km")
+        n, skipped = 0, set()
+        try:
+            while True:
+                self.check()
+                piles = [o for o in self.call("list_nearby", distance=rng).get("objects", [])
+                         if is_pile(o) and str(o["ball_id"]) not in skipped and o.get("distance", 1e18) <= rng]
+                if not piles: break
+                c = self.call("list_cargo").get("containers", [])
+                if sum(x.get("free", 0) for x in c) < 1: self.say("hold full: stopping"); break
+                p = min(piles, key=lambda o: o["distance"]); b = p["ball_id"]
+                if p["distance"] > TAKE_M:
+                    self.call("fly_to", ball_id=b, distance=1500, go_around=True)
+                    try:
+                        for _ in range(90):   # ~3 min at 78 m/s covers 10 km
+                            self.wait(2)
+                            if self.call("get_direction", ball_id=b).get("distance", 1e18) < TAKE_M: break
+                    finally:
+                        self.call("stop")
+                r = self.call("take", ball_id=b)
+                name = p.get("type_name") or p.get("name") or "pile"
+                if r.get("code"):
+                    m = str(r.get("message") or r.get("code"))
+                    if any(w in m.lower() for w in ("full", "cargo", "capacity", "room")): self.say("hold full: stopping"); break
+                    self.say(f"  could not take {name}: {m[:100]}"); skipped.add(str(b)); continue
+                n += 1; self.say(f"  took {name} ({p['distance'] / 1000:.1f} km)"); self.wait(2)
+        finally:
+            self.read_cargo()
+            self.say(f"scooped {n} pile{'s' if n != 1 else ''}")
+        return n

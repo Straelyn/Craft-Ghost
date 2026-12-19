@@ -1,0 +1,427 @@
+"""CRAFT//GHOST: tell it what to build; it refines, prints and assembles the whole chain, and lists the ore to mine.
+
+Its own Ghost Protocol pairing (program "ghost-craft"), one persistent `ghostprotocol mcp` connection.
+Light on the game: while idle it reads cargo + industry once every 30 s; while building, the engine's own reads
+(one of each per 30 s round) feed the page. Serves the page on http://127.0.0.1:8775  (run: py server.py)
+"""
+import json, subprocess, threading, time, os, sys, glob, collections
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+import engine as eng
+
+FROZEN = getattr(sys, "frozen", False)
+RES = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "GhostCraft") if FROZEN \
+    else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "logs", "craft-app")
+os.makedirs(DATA, exist_ok=True)
+PROGRAM = os.environ.get("GHOST_CRAFT_PROGRAM") or "ghost-craft"
+# observe: read cargo/recipes/nearby; industry: jobs; cargo: take piles, jettison leftovers; nav: fly to piles
+SCOPES = "observe,industry,cargo,nav"
+NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+PORT = int(os.environ.get("GHOST_CRAFT_PORT") or 8775)
+IDLE_S = 30
+
+
+def find_exe():
+    """ghostprotocol.exe of the running game: each client writes registry/<client>.json with its install root."""
+    env = os.environ.get("GHOSTPROTOCOL_EXE")
+    if env and os.path.isfile(env):
+        return env
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    best = None
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            d = json.load(open(f, encoding="utf-8"))
+            exe = os.path.join(d.get("root", ""), "bin64", "ghostprotocol.exe")
+            if os.path.isfile(exe) and (best is None or d.get("heartbeat", 0) > best[0]):
+                best = (d.get("heartbeat", 0), exe)
+        except Exception:
+            pass
+    if best:
+        return best[1]
+    for root in (r"C:\CCP\EVE Frontier", os.path.expandvars(r"%ProgramFiles%\CCP\EVE Frontier")):
+        for exe in glob.glob(os.path.join(root, "*", "bin64", "ghostprotocol.exe")):
+            return exe
+    return None
+
+
+def _pid_alive(pid):
+    """True while that process runs (Windows: open it and ask whether it has ended)."""
+    try:
+        import ctypes
+        k = ctypes.windll.kernel32
+        h = k.OpenProcess(0x100000 | 0x1000, False, int(pid))   # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        try:
+            return k.WaitForSingleObject(h, 0) == 0x102            # WAIT_TIMEOUT = still running
+        finally:
+            k.CloseHandle(h)
+    except Exception:
+        return True
+
+
+game = {"pid": None, "seen": False}
+
+
+def game_running():
+    """The pid of a running game client (registry files can outlive a crash, so the pid is checked)."""
+    reg = os.environ.get("FRONTIER_CLIENT_API_REGISTRY") or os.path.join(
+        os.environ.get("LOCALAPPDATA", ""), "frontier-client-api", "registry")
+    if game["pid"] and _pid_alive(game["pid"]):
+        return game["pid"]
+    game["pid"] = None
+    for f in glob.glob(os.path.join(reg, "*.json")):
+        try:
+            pid = json.load(open(f, encoding="utf-8")).get("pid")
+            if pid and _pid_alive(pid):
+                game.update(pid=pid, seen=True)
+                return pid
+        except Exception:
+            pass
+    return None
+
+
+
+class GP:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.p = None
+        self.n = 0
+        self.unpaired = False
+        self.started = 0
+
+    def _start(self):
+        exe = find_exe()
+        if not exe:
+            raise FileNotFoundError("game_not_found")
+        self.started = time.time()
+        self.p = subprocess.Popen([exe, "--program", PROGRAM, "mcp"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                                  creationflags=NO_WINDOW)
+        self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                 "clientInfo": {"name": "craft", "version": "1"}})
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+        self.p.stdin.flush()
+        # An unpaired program is offered only Ghost Protocol's general tools, none of the game's commands
+        # (calls then fail "unknown command").
+        tools = (self._rpc("tools/list", {}).get("result") or {}).get("tools") or []
+        self.unpaired = not any(t.get("name") == "list_industry" for t in tools)
+
+    def _rpc(self, method, params):
+        self.n += 1
+        rid = self.n
+        self.p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params}) + "\n")
+        self.p.stdin.flush()
+        while True:
+            line = self.p.stdout.readline()
+            if not line:
+                raise RuntimeError("ghostprotocol closed")
+            msg = json.loads(line)
+            if msg.get("id") == rid:
+                return msg
+
+    def call(self, cmd, **args):
+        with self.lock:
+            for attempt in (1, 2):
+                try:
+                    if self.p is None or self.p.poll() is not None:
+                        self._start()
+                    if self.unpaired:
+                        if time.time() - self.started > 10:   # look again now and then (paired from elsewhere)
+                            self.restart_nolock(); self._start()
+                        if self.unpaired:
+                            return {"code": "not_paired", "message": REASONS["not_paired"]}
+                    msg = self._rpc("tools/call", {"name": cmd, "arguments": args})
+                    if "error" in msg:
+                        return plain_error(dict(msg["error"]))
+                    res = msg["result"]
+                    text = "".join(c.get("text", "") for c in res.get("content", []))
+                    try:
+                        out = json.loads(text)
+                    except Exception:
+                        out = {"code": "error" if res.get("isError") else "text", "message": text[:300]}
+                    if res.get("isError") and isinstance(out, dict):
+                        out.setdefault("code", "error")
+                    return plain_error(out)
+                except Exception as e:
+                    try:
+                        self.p.kill()
+                    except Exception:
+                        pass
+                    self.p = None
+                    if attempt == 2:
+                        if str(e) == "game_not_found":
+                            return {"code": "game_not_found", "message": REASONS["game_not_found"]}
+                        return {"code": "offline", "message": str(e)[:200]}
+
+    def restart_nolock(self):
+        try:
+            self.p and self.p.kill()
+        except Exception:
+            pass
+        self.p = None
+
+    def restart(self):
+        with self.lock:
+            self.restart_nolock()
+
+
+REASONS = {
+    "not_paired": "not paired with the game yet: press Pair, then click Allow in the game",
+    "game_not_found": "EVE Frontier isn't running, or Ghost Protocol is off (game Settings > GHOST PROTOCOL > Allow external programs)",
+}
+
+
+def plain_error(out):
+    """Turn Ghost Protocol's error shapes into {code, message} with the game's reason up front."""
+    if not isinstance(out, dict) or "code" not in out:
+        return out
+    det = (out.get("data") or {}).get("detail") or {}
+    reason = det.get("game_reason") or det.get("reason") or (out.get("data") or {}).get("code") or out.get("code")
+    if isinstance(reason, int):
+        reason = "error"
+    out = {"code": str(reason), "message": REASONS.get(str(reason), out.get("message") or "")}
+    if det: out["detail"] = det
+    return out
+
+
+gp = GP()
+pairing = {"running": False, "status": ""}
+
+
+def pair():
+    """Ask the game to pair this app (the player clicks Allow in the game)."""
+    pairing.update(running=True, status="waiting for you to click Allow in the game…")
+    try:
+        exe = find_exe()
+        if not exe:
+            pairing["status"] = REASONS["game_not_found"]; return
+        p = subprocess.run([exe, "--program", PROGRAM, "pair", "--scopes", SCOPES], capture_output=True, text=True,
+                           timeout=300, creationflags=NO_WINDOW)
+        out = (p.stdout or "") + (p.stderr or "")
+        if '"scopes"' in out and p.returncode == 0:
+            pairing["status"] = "paired"
+            gp.restart(); ensure_loaded(force=True)
+        else:
+            pairing["status"] = "pairing failed: " + out.strip()[:200]
+    except subprocess.TimeoutExpired:
+        pairing["status"] = "pairing timed out: press Pair again"
+    except Exception as e:
+        pairing["status"] = f"pairing failed: {e}"
+    finally:
+        pairing["running"] = False
+
+
+# ---------- settings + queue (kept between runs) ----------
+SETTINGS_FILE = os.path.join(DATA, "settings.json")
+settings = {"skip": [], "keep": False, "minutes": 240, "queue": []}     # queue = [{"name", "qty"}]
+try:
+    settings.update(json.load(open(SETTINGS_FILE, encoding="utf-8")))
+except Exception:
+    pass
+
+
+def save_settings():
+    json.dump(settings, open(SETTINGS_FILE, "w", encoding="utf-8"), indent=1)
+
+
+# ---------- engine + what the page shows ----------
+logbuf = collections.deque(maxlen=400)
+LOG_FILE = os.path.join(DATA, "craft.log")
+
+
+def log(msg):
+    line = time.strftime("%H:%M:%S ") + msg
+    logbuf.append(line)
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f: f.write(line + "\n")
+    except Exception:
+        pass
+
+
+view = {"cargo": None, "jobs": [], "t": 0, "error": None}
+
+
+def on_read(cargo=None, jobs=None):
+    if cargo is not None: view["cargo"] = cargo
+    if jobs is not None: view["jobs"] = jobs
+    view["t"] = time.time(); view["error"] = None
+
+
+E = eng.Engine(gp.call, log, skip=settings["skip"], on_read=on_read)
+work = {"running": None, "item": None, "plan": None, "shopping": None, "msg": "", "loaded": False}
+wlock = threading.Lock()
+
+
+def ensure_loaded(force=False):
+    if work["loaded"] and not force: return True
+    E.skip = {int(s) for s in settings["skip"]}
+    try:
+        ok = E.load()
+    except Exception as e:
+        view["error"] = str(e); return False
+    work["loaded"] = ok
+    if not ok: view["error"] = "no industry facilities fitted (or the game isn't paired)"
+    return ok
+
+
+def queue_rids():
+    """settings.queue -> [(rid, qty)], or raise ValueError naming the entry that isn't buildable."""
+    out = []
+    for q in settings["queue"]:
+        out.append((E.find_target(q["name"]), max(1, int(q.get("qty") or 1))))
+    return out
+
+
+def run(kind, fn):
+    """One task at a time (build queue, plan, scoop) in the background."""
+    with wlock:
+        if work["running"]: return {"code": "busy", "message": f"{work['running']} is running: Stop it first"}
+        work["running"] = kind; E.stop.clear()
+
+    def go():
+        try:
+            fn()
+        except eng.Stopped:
+            log("stopped"); gp.call("stop") if kind == "scoop" else None
+        except Exception as e:
+            log(f"{kind} failed: {e}")
+        finally:
+            work["running"] = None; work["item"] = None
+    threading.Thread(target=go, daemon=True).start()
+    return {"started": kind}
+
+
+def do_plan():
+    if not ensure_loaded(): raise RuntimeError(view["error"])
+    P = E.plan_queue(queue_rids())
+    work["plan"], work["shopping"] = P, P["shopping"]
+    log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
+
+
+def do_build():
+    if not ensure_loaded(): raise RuntimeError(view["error"])
+    q = queue_rids()
+    if not q: log("the queue is empty"); return
+    done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n))
+    if E.last_shopping: work["shopping"] = E.last_shopping
+    if done:   # take finished items off the queue
+        settings["queue"] = settings["queue"][done:]; save_settings()
+
+
+def idle_poll():
+    """While nothing runs, refresh cargo + jobs every IDLE_S (the engine feeds them while it works)."""
+    while True:
+        if not work["running"] and time.time() - view["t"] >= IDLE_S:
+            try:
+                r = gp.call("list_industry")
+                if r.get("code"):
+                    view["error"] = r.get("message") or r["code"]; view["t"] = time.time()
+                else:
+                    on_read(jobs=r.get("modules", []))
+                    E.read_cargo()
+                    if not work["loaded"]: ensure_loaded()
+            except Exception as e:
+                view["error"] = str(e); view["t"] = time.time()
+        time.sleep(2)
+
+
+def jobs_view():
+    out = []
+    for m in view["jobs"]:
+        j = m.get("job") or {}
+        out.append({"module_id": m.get("module_id"), "name": m.get("name") or m.get("type_name"), "type": m.get("type_name"),
+                    "parked": int(m.get("module_id") or 0) in E.skip, "state": j.get("state") or "idle",
+                    "recipe": j.get("recipe"), "left": j.get("seconds_left"),
+                    "makes": ", ".join(f"{x['quantity']:,.0f} {x['type_name']}" for x in (j.get("makes") or [])[:2])})
+    return out
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _send(self, code, body, ctype="application/json"):
+        b = body.encode("utf-8") if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(b)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        if path == "/state":
+            return self._send(200, json.dumps({
+                "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
+                "jobs": jobs_view(), "running": work["running"], "item": work["item"], "loaded": work["loaded"],
+                "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
+                "plan": work["plan"], "shopping": work["shopping"], "log": list(logbuf)[-200:]}))
+        if path == "/targets":
+            if not ensure_loaded(): return self._send(200, json.dumps({"code": "not_loaded", "message": view["error"], "targets": []}))
+            return self._send(200, json.dumps({"targets": E.targets()}))
+        if path in ("/", "/index.html"):
+            with open(os.path.join(RES, "index.html"), "rb") as f:
+                return self._send(200, f.read(), "text/html; charset=utf-8")
+        self._send(404, "{}")
+
+    def do_POST(self):
+        if self.path != "/act":
+            return self._send(404, "{}")
+        try:
+            req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+        except Exception:
+            return self._send(400, json.dumps({"code": "bad_json"}))
+        cmd = req.get("cmd")
+        r = {"code": "unknown"}
+        if cmd == "pair":
+            if not pairing["running"]: threading.Thread(target=pair, daemon=True).start()
+            r = {"started": True}
+        elif cmd == "queue_set":
+            q = []
+            for x in (req.get("queue") or [])[:50]:
+                n = str(x.get("name") or "").strip()
+                if n: q.append({"name": n, "qty": max(1, min(9999, int(x.get("qty") or 1)))})
+            settings["queue"] = q; save_settings(); work["plan"] = None
+            r = {"queue": q}
+        elif cmd == "options":
+            if "keep" in req: settings["keep"] = bool(req["keep"])
+            if "minutes" in req: settings["minutes"] = max(5, min(1440, float(req["minutes"])))
+            save_settings(); r = {"keep": settings["keep"], "minutes": settings["minutes"]}
+        elif cmd == "park":     # leave a facility alone (something parked in it) or use it again
+            mid = int(req.get("module_id")); s = set(settings["skip"])
+            s.add(mid) if req.get("on") else s.discard(mid)
+            settings["skip"] = sorted(s); save_settings()
+            if not work["running"]: ensure_loaded(force=True)
+            r = {"skip": settings["skip"], "note": "applies to the next build" if work["running"] else ""}
+        elif cmd == "plan":
+            r = run("plan", do_plan)
+        elif cmd == "build":
+            r = run("build", do_build)
+        elif cmd == "scoop":
+            rng = eng.parse_range(req.get("range") or "2.5k")
+            r = run("scoop", lambda: E.scoop(max(500, min(50000, rng))))
+        elif cmd == "stop":
+            E.stop.set(); r = {"stopping": work["running"]}
+        elif cmd == "reload":
+            r = {"loaded": ensure_loaded(force=True), "error": view["error"]}
+        elif cmd == "refresh":
+            view["t"] = 0; r = {"ok": True}
+        self._send(200, json.dumps(r))
+
+
+def start():
+    threading.Thread(target=idle_poll, daemon=True).start()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+if __name__ == "__main__":
+    start()
+    print(f"CRAFT//GHOST on http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
+    try:
+        while True: time.sleep(1)
+    except KeyboardInterrupt:
+        gp.restart(); sys.exit(0)
