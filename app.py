@@ -1,5 +1,5 @@
 """CRAFT//GHOST window. Run: py app.py, or GhostCraft.exe (starts the app's server too, unless one already runs)."""
-import json, os, socket, sys, time
+import json, os, socket, subprocess, sys, threading, time
 import webview
 import server
 import updater
@@ -23,6 +23,36 @@ def save():
         pass
 
 
+SHORTCUT_NOTE = os.path.join(server.DATA, "desktop-shortcut.json")
+
+
+def desktop_shortcut():
+    """First run of the exe: put CRAFT GHOST on the desktop. Only once: if the player deletes it, it stays gone.
+    If the exe moved since, an existing shortcut is pointed at the new place."""
+    if not getattr(sys, "frozen", False):
+        return
+    exe = sys.executable
+    try:
+        note = json.load(open(SHORTCUT_NOTE))
+    except Exception:
+        note = {}
+    lnk = note.get("lnk")
+    if note.get("done") and (note.get("target") == exe or not (lnk and os.path.exists(lnk))):
+        return
+    ps = ("$d=[Environment]::GetFolderPath('Desktop');$p=Join-Path $d 'CRAFT GHOST.lnk';"
+          "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($p);"
+          "$s.TargetPath=$env:GC_EXE;$s.WorkingDirectory=(Split-Path $env:GC_EXE);$s.IconLocation=$env:GC_EXE+',0';"
+          "$s.Description='CRAFT//GHOST industry helper';$s.Save();Write-Output $p")
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                             env=dict(os.environ, GC_EXE=exe), capture_output=True, text=True, timeout=30,
+                             creationflags=0x08000000).stdout.strip()
+        if out:
+            json.dump({"done": True, "target": exe, "lnk": out}, open(SHORTCUT_NOTE, "w"))
+    except Exception:
+        pass
+
+
 def port_busy():
     with socket.socket() as s:
         return s.connect_ex(("127.0.0.1", server.PORT)) == 0
@@ -36,6 +66,8 @@ if "--updated" in sys.argv:
         time.sleep(0.25)
 elif not port_busy() and updater.at_launch(server.DATA):
     os._exit(0)                   # the new version is starting in our place
+
+threading.Thread(target=desktop_shortcut, daemon=True).start()
 
 if not port_busy():
     server.start()
