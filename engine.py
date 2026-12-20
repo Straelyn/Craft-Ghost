@@ -142,6 +142,11 @@ class Engine:
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have
 
+    def any_ready(self):
+        """One light read: has any facility we use finished? (Picking stacks for a print can take ~30 s.)"""
+        mods = self.call("list_industry").get("modules", [])
+        return any((m.get("job") or {}).get("state") == "ready" for m in mods if m["module_id"] not in self.skip)
+
     def read_jobs(self):
         mods = self.call("list_industry").get("modules", [])
         self.on_read(jobs=mods)
@@ -409,8 +414,9 @@ class Engine:
                 self.say(f"DONE: {have.get(T_OUT, 0) - start_count:.0f} x {T_OUT} built"); return True
             steps, missing, _ = self.plan(have, self.pending_of(J), t_rid, goal - have.get(T_OUT, 0))
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
-            started = 0
+            started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
+                if again: break
                 self.check()
                 r = self.REC[rid]
                 n = min(runs, self.can_run(rid, have))
@@ -437,6 +443,8 @@ class Engine:
                                 for t in inp.get("qualifying_types", []):
                                     u = min(have.get(t["type_name"], 0), q); have[t["type_name"]] = have.get(t["type_name"], 0) - u; q -= u
                         n = min(n - k, self.can_run(rid, have))
+                        if r["kind"] != "refine" and self.any_ready():   # a job finished while this one was being set up:
+                            again = True; break                          # collect it and refill now, not after every start
                     else:
                         self.say(f"{r['name']} x{k} refused: {str(res.get('message') or res)[:160]}")
                         break
@@ -447,6 +455,7 @@ class Engine:
                 self.last_shopping = self.shopping(missing, items)
                 return False
             if time.time() > end: self.say("time up"); return False
+            if again: continue
             left = [j.get("seconds_left") or ROUND_S for j in J.values() if j and j.get("state") != "ready"]
             self.wait(max(5, min(ROUND_S, (min(left) + 2) if left else ROUND_S)))
 
