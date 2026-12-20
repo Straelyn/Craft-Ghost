@@ -17,7 +17,7 @@ DATA = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "Gh
 os.makedirs(DATA, exist_ok=True)
 PROGRAM = os.environ.get("GHOST_CRAFT_PROGRAM") or "ghost-craft"
 # observe: read cargo/recipes/nearby; industry: jobs; cargo: take piles, jettison leftovers; nav: fly to piles
-SCOPES = "observe,industry,cargo,nav"
+SCOPES = "observe,industry,cargo,nav,ship"     # ship: Refuel all (load fuel into the tank)
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 PORT = int(os.environ.get("GHOST_CRAFT_PORT") or 8775)
 IDLE_S = 30
@@ -212,7 +212,7 @@ def plain_error(out):
 
 
 gp = GP()
-pairing = {"running": False, "status": ""}
+pairing = {"running": False, "status": "", "need": False}
 
 
 # ---------- several game clients: a button per logged-in character ----------
@@ -307,7 +307,7 @@ def pair():
                            timeout=300, creationflags=NO_WINDOW)
         out = (p.stdout or "") + (p.stderr or "")
         if '"scopes"' in out and p.returncode == 0:
-            pairing["status"] = "paired"
+            pairing["status"] = "paired"; pairing["need"] = False
             gp.restart(); ensure_loaded(force=True)
         else:
             pairing["status"] = "pairing failed: " + out.strip()[:200]
@@ -338,6 +338,8 @@ LOG_FILE = os.path.join(DATA, "craft.log")
 
 
 def log(msg):
+    if "This program is not allowed" in msg:
+        pairing["need"] = True          # an older pairing lacks a scope: offer Pair again (it asks for all of them)
     line = time.strftime("%H:%M:%S ") + msg
     logbuf.append(line)
     try:

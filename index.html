@@ -339,7 +339,8 @@ async function poll(){
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
   $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}: see Shopping list</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
-  $('pairb').hidden = !unpaired; if (S.pairing.running) $('conn').textContent = S.pairing.status;
+  $('pairb').hidden = !(unpaired || S.pairing.need);
+  $('pairb').textContent = unpaired ? 'Pair with game' : 'Pair again (new permission)'; if (S.pairing.running) $('conn').textContent = S.pairing.status;
   if (S.version) document.querySelector('.title b').title = 'CRAFT//GHOST v' + S.version;
   drawChars(run);
   if (!updBusy){ $('updb').hidden = !S.update; $('updb').textContent = 'Update to ' + S.update; $('updb').disabled = !!run;
