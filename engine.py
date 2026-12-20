@@ -65,6 +65,7 @@ class Engine:
         self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
         self._vol = {}
         self.OFF = set()
+        self.last_have = {}
         self.waiting = None   # "waiting for materials" while a build is stuck but still watching the hold
         self._nocover = {}    # recipe -> what its inputs held when the game said they cover not even one run
         self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
@@ -142,6 +143,7 @@ class Engine:
         items = c.get("items", [])
         have = {}
         for i in items: have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
+        self.last_have = have          # the queue's progress bars read this (no extra calls)
         cs = c.get("containers", [])
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have

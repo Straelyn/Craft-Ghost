@@ -392,6 +392,31 @@ def queue_rids():
     return out
 
 
+def progress():
+    """Per queue entry: how much of each direct input is in the hold (and on the way from running/ready jobs).
+    The bar is the weakest input: that's what the item still waits on. Uses the last reads only."""
+    have = E.last_have or {}
+    pend = {}
+    for m in view["jobs"]:
+        for x in ((m.get("job") or {}).get("makes") or []): pend[x["type_name"]] = pend.get(x["type_name"], 0) + x["quantity"]
+    out = []
+    for q in settings["queue"]:
+        try: rid = E.find_target(q["name"])
+        except Exception: out.append(None); continue
+        qty = max(1, int(q.get("qty") or 1)); r = E.REC[rid]
+        parts = []
+        for inp in r["inputs_per_run"]:
+            need = inp["per_run"] * qty
+            names = [inp["name"]] if inp.get("type_id") else [t["type_name"] for t in inp.get("qualifying_types", [])]
+            h = sum(have.get(n, 0) for n in names); p = sum(pend.get(n, 0) for n in names)
+            parts.append({"name": inp["name"].replace("Any item carrying · ", "any "), "have": h, "pend": p, "need": need})
+        weakest = min(parts, key=lambda x: x["have"] / x["need"] if x["need"] else 1) if parts else None
+        f = lambda x: min(1.0, x / weakest["need"]) if weakest and weakest["need"] else 1.0
+        out.append({"pct": f(weakest["have"]) if weakest else 1.0, "pend_pct": f(weakest["have"] + weakest["pend"]) if weakest else 1.0,
+                    "label": weakest["name"] if weakest else "", "parts": parts})
+    return out
+
+
 def run(kind, fn):
     """One task at a time (build queue, plan, scoop) in the background."""
     with wlock:
@@ -486,7 +511,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/state":
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
-                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"],
+                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"],
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": work["plan"], "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),

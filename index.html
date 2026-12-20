@@ -49,6 +49,11 @@
   .pick:hover{background:rgba(217,164,65,.14);color:var(--hi)}
   .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap}
   .queue{flex:1;overflow:auto;padding:4px 8px}
+  .prog{display:flex;align-items:center;gap:6px;padding:1px 0 5px 20px;font-size:11px;color:var(--dim);border-bottom:1px solid rgba(29,37,43,.7)}
+  .prog .bar{position:relative;flex:0 0 38%;height:6px;background:#161d22;border-radius:3px;overflow:hidden}
+  .prog .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:3px}
+  .prog .bar i.pend{background:rgba(217,164,65,.35)}
+  .prog span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .q{display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid rgba(29,37,43,.7)}
   .q .n{width:16px;color:var(--dim);text-align:right}
   .q .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -203,6 +208,14 @@ function addQ(name){
   saveQ();
 }
 async function saveQ(){ qDirty = Date.now(); drawQ(); const r = await act({cmd:'queue_set', queue}); if (r.queue) queue = r.queue; drawQ(); }
+function progHTML(i){
+  const p = S && S.progress && S.progress[i]; if (!p) return '';
+  const tip = p.parts.map(x => `${x.name}: ${fmt(x.have)}${x.pend ? ' (+' + fmt(x.pend) + ' in jobs)' : ''} / ${fmt(x.need)}${x.have >= x.need ? ' ✓' : ''}`).join('\n');
+  const w = p.parts.reduce((a, x) => x.have / x.need < a.have / a.need ? x : a, p.parts[0]);
+  const txt = p.pct >= 1 ? 'parts ready' : `${Math.floor(p.pct * 100)}% · ${esc(w.name)} ${fmt(w.have)} / ${fmt(w.need)}`;
+  return `<div class="prog" title="${esc(tip)}"><div class="bar"><i class="pend" style="width:${(p.pend_pct*100).toFixed(1)}%"></i><i style="width:${(p.pct*100).toFixed(1)}%"></i></div><span>${txt}</span></div>`;
+}
+let lastProg = '';
 function drawQ(){
   const known = new Set(targets.map(t => t.name));
   const cur = S && S.running === 'build' ? S.item : null;
@@ -211,7 +224,7 @@ function drawQ(){
       <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
       <button class="btn sm" data-a="dn" title="One fewer">−</button><span class="qty">${q.qty}</span><button class="btn sm" data-a="up" title="One more">+</button>
       <button class="btn sm" data-a="mu" title="Move up">▲</button><button class="btn sm" data-a="md" title="Move down">▼</button>
-      <button class="btn sm" data-a="rm" title="Remove">✕</button></div>`).join('')
+      <button class="btn sm" data-a="rm" title="Remove">✕</button></div>${progHTML(i)}`).join('')
     : '<div class="empty">Empty. Pick something above to build.</div>';
 }
 $('queue').onclick = e => {
