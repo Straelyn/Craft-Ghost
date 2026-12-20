@@ -364,11 +364,18 @@ class Engine:
 
     def dump_leftovers(self, items, steps, force_m3, keep):
         if keep: self.say("hold full and Keep leftovers is on: waiting for room"); return
-        needed = set()
-        for _, rid, _ in steps:
+        needed, keep_ids = set(), set()
+        for _, rid, runs in steps:
             for inp in self.REC[rid]["inputs_per_run"]:
-                needed.add(inp["name"]); needed.update(t["type_name"] for t in inp.get("qualifying_types", []))
-        junk = [i for i in items if i["type_name"] in JUNK and i["type_name"] not in needed]
+                if inp.get("type_id"): needed.add(inp["name"]); continue
+                # "any item carrying ..." (e.g. a section's any solid ore): keep only enough stacks to cover it,
+                # non-leftover types first, so the rest of the Olivine/Pyroxene can still go (was: kept every stack)
+                quals = {t["type_name"] for t in inp.get("qualifying_types", [])}
+                q = inp["per_run"] * max(1, runs)
+                for i in sorted((i for i in items if i["type_name"] in quals), key=lambda i: (i["type_name"] in JUNK, -i["quantity"])):
+                    if q <= 0: break
+                    keep_ids.add(i["item_id"]); q -= i["quantity"]
+        junk = [i for i in items if i["type_name"] in JUNK and i["type_name"] not in needed and i["item_id"] not in keep_ids]
         vol = sum(i.get("volume", 0) for i in junk)
         if not junk or vol < force_m3: self.say(f"hold full: only {vol:.0f} m3 of leftovers to drop, need {force_m3:.0f}"); return
         r = self.call("jettison", item_ids=[str(i["item_id"]) for i in junk])
@@ -414,7 +421,13 @@ class Engine:
                     self.check()
                     ft, mod, mx = free.pop(0)
                     k = max(1, min(mx, n, -(-n // (len(free) + 1))))       # an even share, capped by the facility's max runs
-                    res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=self.pick_best(mod, rid, k))
+                    ids = self.pick_best(mod, rid, k)
+                    res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=ids)
+                    cap = re.search(r"at most (\d+)", str(res.get("message") or res)) if not res.get("started") else None
+                    if cap and 0 < int(cap.group(1)) < k:      # the game says how many these stacks allow: start that many now
+                        self.say(f"{r['name']} x{k} too many for these stacks: starting x{cap.group(1)}")
+                        k = int(cap.group(1))
+                        res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=ids)
                     if res.get("started"):
                         self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
                         for inp in r["inputs_per_run"]:      # book the inputs so the next job/step this round doesn't count them
