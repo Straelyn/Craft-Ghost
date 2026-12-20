@@ -71,7 +71,7 @@ threading.Thread(target=desktop_shortcut, daemon=True).start()
 if not port_busy():
     server.start()
 win = webview.create_window("CRAFT//GHOST", f"http://127.0.0.1:{server.PORT}/", x=geom["x"], y=geom["y"],
-                            width=geom["w"], height=geom["h"], min_size=(720, 420), background_color="#0e1215")
+                            width=geom["w"], height=geom["h"], min_size=(560, 380), background_color="#0e1215")
 win.events.moved += lambda *a: save()
 win.events.resized += lambda *a: save()
 win.events.closing += lambda: save()

@@ -22,7 +22,7 @@
   .dot.off{background:var(--bad);box-shadow:0 0 6px var(--bad)}
   .dot.busy{background:var(--accent);box-shadow:0 0 6px var(--accent)}
   .main{flex:1;display:flex;min-height:0}
-  .left{width:340px;min-width:280px;display:flex;flex-direction:column;border-right:1px solid var(--line2)}
+  .left{width:clamp(250px,36vw,340px);flex:none;display:flex;flex-direction:column;border-right:1px solid var(--line2)}
   .right{flex:1;display:flex;flex-direction:column;min-width:0}
   .sec{padding:6px 8px;border-bottom:1px solid var(--line)}
   .lbl{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
@@ -64,7 +64,19 @@
   .tab:hover{color:var(--text)}
   .tab.on{background:#1a232a;color:var(--hi);border-color:var(--line2);box-shadow:inset 0 2px 0 var(--accent)}
   .tab .c{color:var(--dim);margin-left:5px;font-size:10px}
-  .pane{flex:1;overflow:auto;padding:8px 10px}
+  .pane{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px 10px}
+  /* facilities: fixed columns that shrink with the window, one line per facility */
+  table.fac{table-layout:fixed}
+  table.fac td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  table.fac td:last-child{text-overflow:clip;padding-right:2px}
+  table.fac .c-state{width:58px} table.fac .c-left{width:52px} table.fac .c-btn{width:88px}
+  table.fac .c-fac{width:34%}
+  .btn .short{display:none}
+  @media (max-width:860px){
+    table.fac .c-btn{width:54px} table.fac .c-fac{width:30%}
+    .btn .long{display:none} .btn .short{display:inline}
+    .pane{padding:6px}
+  }
   table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
   th{text-align:left;color:var(--dim);font-weight:400;font-size:11px;padding:3px 6px;border-bottom:1px solid var(--line2)}
   td{padding:3px 6px;border-bottom:1px solid rgba(29,37,43,.7);vertical-align:top}
@@ -264,15 +276,15 @@ function leftText(j){
   if (!s) return 'done…';
   return s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
-setInterval(() => document.querySelectorAll('td.left[data-ends]').forEach(td => {   // tick every second between reads
+setInterval(() => document.querySelectorAll('td.tleft[data-ends]').forEach(td => {   // tick every second between reads
   const e = +td.dataset.ends; if (e) td.textContent = leftText({ends: e, state: 'running'});
 }), 1000);
 function facHTML(){
   if (!S.jobs.length) return `<div class="note">${S.error ? esc(S.error) : 'reading facilities…'}</div>`;
-  return `<table><tr><th>Facility</th><th>State</th><th>Making</th><th class="r">Left</th><th></th></tr>` + S.jobs.map(j => `
-    <tr class="${j.parked ? 'parked' : ''}"><td>${esc(j.name)}</td><td class="state-${esc(j.state)}">${j.parked ? 'left alone' : esc(j.state)}</td>
-    <td>${esc(j.makes)}</td><td class="r left" data-ends="${j.ends || ''}">${leftText(j)}</td>
-    <td class="r"><button class="btn sm" data-park="${j.module_id}" data-on="${j.parked ? 0 : 1}" title="${j.parked ? 'Let builds use it again' : 'Builds never touch it (something parked in it)'}">${j.parked ? 'Use' : 'Leave alone'}</button></td></tr>`).join('') + `</table>
+  return `<table class="fac"><tr><th class="c-fac">Facility</th><th class="c-state">State</th><th>Making</th><th class="r c-left">Left</th><th class="c-btn"></th></tr>` + S.jobs.map(j => `
+    <tr class="${j.parked ? 'parked' : ''}"><td title="${esc(j.name)}">${esc(j.name)}</td><td class="state-${esc(j.state)}">${j.parked ? 'left alone' : esc(j.state)}</td>
+    <td title="${esc(j.makes)}">${esc(j.makes)}</td><td class="r tleft" data-ends="${j.ends || ''}">${leftText(j)}</td>
+    <td class="r"><button class="btn sm" data-park="${j.module_id}" data-on="${j.parked ? 0 : 1}" title="${j.parked ? 'Let builds use it again' : 'Builds never touch it (something parked in it)'}">${j.parked ? 'Use' : '<span class="long">Leave alone</span><span class="short">Skip</span>'}</button></td></tr>`).join('') + `</table>
     <div class="note">Builds never touch a facility set to <b>Leave alone</b>: handy when something is parked in it.</div>`;
 }
 
