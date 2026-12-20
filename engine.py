@@ -408,22 +408,25 @@ class Engine:
                 r = self.REC[rid]
                 n = min(runs, self.can_run(rid, have))
                 if n <= 0: continue
-                for ft, mx in r["facs"].items():
-                    mods_free = [m for m in self.FAC.get(ft, []) if m in idle]
-                    if not mods_free: continue
-                    mod = mods_free[0]; k = min(n, mx)
+                # spread the runs over EVERY idle facility that can make it (was: one facility per step per round)
+                free = [(ft, m, mx) for ft, mx in r["facs"].items() for m in self.FAC.get(ft, []) if m in idle]
+                while n > 0 and free:
+                    self.check()
+                    ft, mod, mx = free.pop(0)
+                    k = max(1, min(mx, n, -(-n // (len(free) + 1))))       # an even share, capped by the facility's max runs
                     res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=self.pick_best(mod, rid, k))
                     if res.get("started"):
                         self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
-                        for inp in r["inputs_per_run"]:      # book the inputs so the next step this round doesn't count them
+                        for inp in r["inputs_per_run"]:      # book the inputs so the next job/step this round doesn't count them
                             if inp.get("type_id"): have[inp["name"]] = have.get(inp["name"], 0) - inp["per_run"] * k
                             else:
                                 q = inp["per_run"] * k
                                 for t in inp.get("qualifying_types", []):
                                     u = min(have.get(t["type_name"], 0), q); have[t["type_name"]] = have.get(t["type_name"], 0) - u; q -= u
+                        n = min(n - k, self.can_run(rid, have))
                     else:
                         self.say(f"{r['name']} x{k} refused: {str(res.get('message') or res)[:160]}")
-                    break
+                        break
             running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip) or started
             if not running and missing:
                 self.say("STUCK - nothing can run. Short:")
