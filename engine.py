@@ -17,6 +17,7 @@ import json, math, re, time, threading
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
 JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
 ROUND_S = 30
+STACK_CAP = 64        # a job counts at most this many stacks of one input (the game ignores the smallest past it)
 BATCH = 10            # prints/assemblies wait for at least this many runs while their input is still being refined
 TAKE_M = 2200          # take (the harpoon) reaches about this far; fly closer to anything beyond it
 POCKET = "pockets inside other rocks (find with the Analyzer)"
@@ -141,9 +142,14 @@ class Engine:
     def read_cargo(self):
         c = self.call("list_cargo")
         items = c.get("items", [])
-        have = {}
-        for i in items: have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
+        have, qs = {}, {}
+        for i in items:
+            have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
+            qs.setdefault(i["type_name"], []).append(i["quantity"])
         self.last_have = have          # the queue's progress bars read this (no extra calls)
+        # what a job can actually use: only the biggest STACK_CAP stacks of a type count, so 78 small Girder
+        # stacks plan as short and more gets printed, instead of every start being refused
+        have = {n: (sum(sorted(q, reverse=True)[:STACK_CAP]) if len(q) > STACK_CAP else have[n]) for n, q in qs.items()}
         cs = c.get("containers", [])
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have
@@ -457,7 +463,7 @@ class Engine:
         """Build qty of the target. True when done, False when stuck or out of time (Stopped when told to stop)."""
         T_OUT = self.out_name(t_rid)
         items, have = self.read_cargo()
-        start_count = have.get(T_OUT, 0); goal = start_count + qty
+        start_count = self.last_have.get(T_OUT, 0); goal = start_count + qty
         self.say(f"target: {qty} x {T_OUT} (recipe {t_rid} '{self.REC[t_rid]['name']}'), have {start_count:.0f}")
         end = time.time() + minutes * 60
         while True:
@@ -475,11 +481,11 @@ class Engine:
                     collected = True
                     self.say("collected", ", ".join(f"{m['quantity']:.0f} {m['type_name']}" for m in j.get("makes", [])[:3]))
             if collected: J = self.read_jobs()
-            items, have = self.read_cargo()
-            if have.get(T_OUT, 0) >= goal:
-                self.say(f"DONE: {have.get(T_OUT, 0) - start_count:.0f} x {T_OUT} built"); return True
+            items, have = self.read_cargo(); done = self.last_have.get(T_OUT, 0)
+            if done >= goal:
+                self.say(f"DONE: {done - start_count:.0f} x {T_OUT} built"); return True
             pend = self.pending_of(J)
-            steps, missing, _ = self.plan(have, pend, t_rid, goal - have.get(T_OUT, 0))
+            steps, missing, _ = self.plan(have, pend, t_rid, goal - done)
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
