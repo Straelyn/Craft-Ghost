@@ -77,6 +77,8 @@ class Engine:
         self.waiting = None   # "waiting for materials" while a build is stuck but still watching the hold
         self._nocover = {}    # recipe -> what its inputs held when the game said they cover not even one run
         self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
+        self._elig = {}       # (recipe, input name) -> {"seen": stack ids of its materials, "ok": the ones the recipe lists}
+        self.items = []
 
     # ---------- small helpers ----------
     def wait(self, s):
@@ -154,6 +156,7 @@ class Engine:
             have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
             qs.setdefault(i["type_name"], []).append(i["quantity"])
         self.last_have = have          # the queue's progress bars read this (no extra calls)
+        self.items = items
         # what a job can actually use: only the biggest STACK_CAP stacks of a type count, so 78 small Girder
         # stacks plan as short and more gets printed, instead of every start being refused
         have = {n: (sum(sorted(q, reverse=True)[:STACK_CAP]) if len(q) > STACK_CAP else have[n]) for n, q in qs.items()}
@@ -248,12 +251,14 @@ class Engine:
                 if o["name"] == name: avail[name] = avail.get(name, 0) + runs * per - short
             need_inputs(rid, runs, d + 1)
 
-        def need_material(inp, q, d):
+        def need_material(inp, q, d, rid=None):
             """An 'any item carrying' input takes ONE material type per job (the game refuses a mix), so pick the
             type that gets there: one already in the hold, or the one refining/printing can bring up the most."""
             quals = [t["type_name"] for t in inp.get("qualifying_types", [])]
             if not quals: missing.append((inp["name"], q, "no material qualifies", None)); return
-            have_t = {n: avail.get(n, 0) for n in quals}
+            el = self.eligible(rid, inp) if rid else {}
+            # only stacks the recipe lists count (a variant can lack the trait: 67k C-Salt that carries no Entanglement)
+            have_t = {n: min(avail.get(n, 0), el.get(n, 0) + pending.get(n, 0)) if rid else avail.get(n, 0) for n in quals}
             best = max(quals, key=lambda n: have_t[n])
             if have_t[best] >= q - 1e-6: take(best, q); return
             ref = {}          # type -> refine options that yield it, best yield first
@@ -288,18 +293,40 @@ class Engine:
             for inp in REC[rid]["inputs_per_run"]:
                 q = inp["per_run"] * runs
                 if inp.get("type_id"): need_item(inp["name"], q, d)
-                else: need_material(inp, q, d)
+                else: need_material(inp, q, d, rid)
 
         runs = math.ceil(qty / REC[t_rid]["outputs_per_run"][0]["per_run"])
         steps.append((0, t_rid, runs)); need_inputs(t_rid, runs, 1)
         return steps, missing, avail
+
+    def eligible(self, rid, inp):
+        """{type: amount} of an 'any item carrying' input that the recipe accepts: the stacks list_recipes lists for it
+        (biggest STACK_CAP per type). Read again only when a stack of one of its materials appears that it hasn't seen."""
+        quals = {t["type_name"] for t in inp.get("qualifying_types", [])}
+        now = {i["item_id"]: i for i in self.items if i["type_name"] in quals}
+        key = (rid, inp["name"]); c = self._elig.get(key)
+        if c is None or set(now) - c["seen"]:
+            mod = next((self.FAC[ft][0] for ft in self.REC[rid]["facs"] if self.FAC.get(ft)), None)
+            ok = set()
+            if mod is not None:
+                full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])
+                for i2 in (full[0] if full else {}).get("inputs_per_run", []):
+                    if i2.get("name") == inp["name"]: ok |= {s["item_id"] for s in i2.get("stacks", [])}
+            else: ok = set(now)
+            c = self._elig[key] = {"seen": set(now), "ok": ok}
+        qs = {}
+        for iid, i in now.items():
+            if iid in c["ok"]: qs.setdefault(i["type_name"], []).append(i["quantity"])
+        return {n: sum(sorted(q, reverse=True)[:STACK_CAP]) for n, q in qs.items()}
 
     def can_run(self, rid, have):
         """How many runs the cargo covers right now (not counting pending)."""
         n = 10 ** 9
         for inp in self.REC[rid]["inputs_per_run"]:
             if inp.get("type_id"): h = have.get(inp["name"], 0)
-            else: h = max([have.get(t["type_name"], 0) for t in inp.get("qualifying_types", [])] or [0])   # one type per job
+            else:      # one type per job, and only the stacks the recipe lists
+                el = self.eligible(rid, inp)
+                h = max([min(have.get(t["type_name"], 0), el.get(t["type_name"], 0)) for t in inp.get("qualifying_types", [])] or [0])
             n = min(n, int(h // inp["per_run"]) if inp["per_run"] > 0 else n)
         return n
 
