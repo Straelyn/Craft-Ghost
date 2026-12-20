@@ -557,10 +557,11 @@ class Engine:
             for n in self.capped:      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
                 big = [m["quantity"] for j in J.values() if j and j.get("state") != "ready" for m in j.get("makes", []) if m["type_name"] == n]
                 if n in pend: pend[n] = max([q for q in big if q > self.cap_min[n]] or [0])
-            steps, missing, _ = self.plan(have, pend, t_rid, goal - done)
+            left = goal - done - pend.get(T_OUT, 0)      # a running job already making the target counts (was: planned a 2nd Nursery)
+            steps, missing, _ = self.plan(have, pend, t_rid, left) if left > 1e-6 else ([], [], None)
             if any(r != t_rid and self.REC[r]["kind"] != "refine" and self.out_name(r) in self.capped for _, r, _ in steps):
                 # still short of a type past the stack cap: plan it as the one stack that will count
-                steps, missing, _ = self.plan(self.plan_have, pend, t_rid, goal - done)
+                steps, missing, _ = self.plan(self.plan_have, pend, t_rid, left)
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
