@@ -67,6 +67,7 @@ class Engine:
         self._vol = {}
         self.OFF = set()
         self.last_have = {}
+        self.capped, self.plan_have = set(), {}
         self.waiting = None   # "waiting for materials" while a build is stuck but still watching the hold
         self._nocover = {}    # recipe -> what its inputs held when the game said they cover not even one run
         self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
@@ -150,6 +151,11 @@ class Engine:
         # what a job can actually use: only the biggest STACK_CAP stacks of a type count, so 78 small Girder
         # stacks plan as short and more gets printed, instead of every start being refused
         have = {n: (sum(sorted(q, reverse=True)[:STACK_CAP]) if len(q) > STACK_CAP else have[n]) for n, q in qs.items()}
+        # for making more of a type already at the cap, plan as if its smallest counted stack were gone: a new stack
+        # only counts if it beats that one, so the shortfall has to come out as ONE stack of (short + smallest)
+        self.capped = {n for n, q in qs.items() if len(q) >= STACK_CAP}
+        self.cap_min = {n: sorted(qs[n], reverse=True)[STACK_CAP - 1] for n in self.capped}   # the smallest stack that counts
+        self.plan_have = dict(have, **{n: sum(sorted(qs[n], reverse=True)[:STACK_CAP - 1]) for n in self.capped})
         cs = c.get("containers", [])
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have
@@ -485,7 +491,10 @@ class Engine:
             if done >= goal:
                 self.say(f"DONE: {done - start_count:.0f} x {T_OUT} built"); return True
             pend = self.pending_of(J)
-            steps, missing, _ = self.plan(have, pend, t_rid, goal - done)
+            for n in self.capped:      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
+                big = [m["quantity"] for j in J.values() if j and j.get("state") != "ready" for m in j.get("makes", []) if m["type_name"] == n]
+                if n in pend: pend[n] = max([q for q in big if q > self.cap_min[n]] or [0])
+            steps, missing, _ = self.plan(self.plan_have, pend, t_rid, goal - done)
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
@@ -496,14 +505,22 @@ class Engine:
                 if n <= 0: continue
                 sig = self.input_sig(rid, have)
                 if self._nocover.get(rid) == sig: continue    # refused for this exact cargo already: wait for a change
-                if r["kind"] != "refine" and n < min(BATCH, runs, max(r["facs"].values())) and self.feeds(r, pend):
+                one = r["kind"] != "refine" and self.out_name(rid) in self.capped
+                if one:     # past the stack cap: the whole shortfall in ONE job on one facility, or a stack the game ignores
+                    if n < runs or runs > max(r["facs"].values()):
+                        msg = (f"{self.out_name(rid)} is in {STACK_CAP}+ stacks: waiting to make {runs} runs as one stack"
+                               + ("" if runs <= max(r["facs"].values()) else f" (more than one job allows: {max(r['facs'].values())})"))
+                        if getattr(self, "_onemsg", None) != msg: self.say(msg); self._onemsg = msg
+                        continue
+                elif r["kind"] != "refine" and n < min(BATCH, runs, max(r["facs"].values())) and self.feeds(r, pend):
                     continue   # more of its input is being refined: wait for a bigger job instead of a run or two
                 # spread the runs over EVERY idle facility that can make it (was: one facility per step per round)
                 free = [(ft, m, mx) for ft, mx in r["facs"].items() for m in self.FAC.get(ft, []) if m in idle]
                 while n > 0 and free:
                     self.check()
                     ft, mod, mx = free.pop(0)
-                    k = max(1, min(mx, n, -(-n // (len(free) + 1))))       # an even share, capped by the facility's max runs
+                    if one and mx < n: continue                                   # this facility can't take it in one job
+                    k = n if one else max(1, min(mx, n, -(-n // (len(free) + 1))))   # an even share, capped by the facility's max runs
                     ids = self.pick_best(mod, rid, k)
                     res = self.start_job(mod, rid, k, ids)
                     cap = re.search(r"at most (\d+)", str(res.get("message") or res)) if not res.get("started") else None
