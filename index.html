@@ -281,6 +281,7 @@ function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan + shopping list</b>.</div>`;
   return S.plan.items.map((it, i) => `<div class="item"><h4>${i+1}. ${it.qty} × ${esc(it.name)}</h4>
     ${it.steps.map(s => `<div class="step">${'&nbsp;&nbsp;'.repeat(s.depth*2)}<span class="k">${esc(s.kind)}</span>${esc(s.name)} ×${fmt(s.runs)} <span class="f">[${esc(s.facs.join(' / '))}]</span></div>`).join('')}
+    ${(it.have || []).map(h => `<div class="step"><span class="k">have</span>${esc(h.name)} ${fmt(h.use, 1)} <span class="f">[${fmt(h.hold, 1)} in the hold${h.use > h.hold + 1e-6 ? ', the rest from jobs' : ''}]</span></div>`).join('')}
     ${it.missing.length ? it.missing.map(m => `<div class="bad">short: ${esc(m.what)} ${fmt(m.short, 1)} <span class="alts">(${esc(m.hint)})</span></div>`).join('') : '<div class="ok">nothing missing</div>'}</div>`).join('');
 }
 function leftText(j){

@@ -56,7 +56,7 @@ def is_pile(o):
     return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
 
 
-def tidy(m, cap=600):
+def tidy(m, cap=1500):
     """A game message for the log: lists of stack ids shrink to a count, so the reason after them isn't cut off."""
     m = re.sub(r"\[?\d{9,}(?:\s*,\s*\d{9,})+\]?", lambda x: f"({len(re.findall(r'\d{9,}', x.group(0)))} stacks)", str(m))
     return m if len(m) <= cap else m[:cap] + " …"
@@ -230,9 +230,12 @@ class Engine:
         else:
             avail = dict(avail)
         steps, missing = [], []
+        self.plan_used = used = {}      # what the plan takes from the hold (and pending jobs), for the Plan tab
 
         def take(name, q):
-            t = min(avail.get(name, 0), q); avail[name] = avail.get(name, 0) - t; return q - t
+            t = min(avail.get(name, 0), q); avail[name] = avail.get(name, 0) - t
+            if t > 1e-6: used[name] = used.get(name, 0) + t
+            return q - t
 
         def need_item(name, q, d):
             short = take(name, q)
@@ -246,31 +249,40 @@ class Engine:
             need_inputs(rid, runs, d + 1)
 
         def need_material(inp, q, d):
+            """An 'any item carrying' input takes ONE material type per job (the game refuses a mix), so pick the
+            type that gets there: one already in the hold, or the one refining/printing can bring up the most."""
             quals = [t["type_name"] for t in inp.get("qualifying_types", [])]
-            short = q
-            for n in sorted(quals, key=lambda n: -avail.get(n, 0)):
-                if short <= 1e-6: break
-                short = take(n, short)
-            if short <= 1e-6: return
-            ref = []          # refine ore that yields a qualifying material, best yield first
+            if not quals: missing.append((inp["name"], q, "no material qualifies", None)); return
+            have_t = {n: avail.get(n, 0) for n in quals}
+            best = max(quals, key=lambda n: have_t[n])
+            if have_t[best] >= q - 1e-6: take(best, q); return
+            ref = {}          # type -> refine options that yield it, best yield first
             for rid, r in REC.items():
                 if r["kind"] != "refine": continue
-                y = sum(o["per_run"] for o in r["outputs_per_run"] if o["name"] in quals)
-                if y > 0: ref.append((y, rid, r["inputs_per_run"][0]["name"]))
-            for y, rid, ore in sorted(ref, reverse=True):
-                if short <= 1e-6: break
-                n = min(int(avail.get(ore, 0)), math.ceil(short / y))
-                if n <= 0: continue
-                avail[ore] -= n; steps.append((d, rid, n)); short -= n * y
-            if short > 1e-6:   # a qualifying item that is printed, not refined (e.g. Coolant gel)
-                made = [n for n in quals if any(REC[rid]["kind"] != "refine" for rid, _ in MAKES.get(n, []))]
-                if made:
-                    n = max(made, key=lambda n: max(p for rid, p in MAKES[n] if REC[rid]["kind"] != "refine"))
-                    avail[n] = 0; need_item(n, short, d); return
-            if short > 1e-6:
-                ores = sorted({ore for y, rid, ore in sorted(ref, reverse=True)[:4]})
-                missing.append((inp["name"].replace("Any item carrying · ", ""), short,
-                                "mine/refine: " + ", ".join(ores) if ores else "no refine gives it", ref))
+                for o in r["outputs_per_run"]:
+                    if o["name"] in quals and o["per_run"] > 0:
+                        ref.setdefault(o["name"], []).append((o["per_run"], rid, r["inputs_per_run"][0]["name"]))
+            printed = {n for n in quals if any(REC[rid]["kind"] != "refine" for rid, _ in MAKES.get(n, []))}
+            def trial(n):     # (short left after refining, refine steps) for making the input out of type n alone
+                short, ores, st = q - have_t[n], {}, []
+                for y, rid, ore in sorted(ref.get(n, []), reverse=True):
+                    if short <= 1e-6: break
+                    k = min(int(avail.get(ore, 0) - ores.get(ore, 0)), math.ceil(short / y))
+                    if k <= 0: continue
+                    ores[ore] = ores.get(ore, 0) + k; st.append((rid, k, ore)); short -= k * y
+                return max(short, 0), st
+            trials = {n: trial(n) for n in quals}
+            # covered by refining beats printing beats short; within each, the most already in the hold
+            T = min(quals, key=lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, trials[n][0], -have_t[n]))
+            short, st = trials[T]
+            take(T, have_t[T])
+            for rid, k, ore in st:
+                avail[ore] = avail.get(ore, 0) - k; used[ore] = used.get(ore, 0) + k; steps.append((d, rid, k))
+            if short <= 1e-6: return
+            if T in printed: avail[T] = 0; need_item(T, short, d); return
+            ores = sorted({ore for y, rid, ore in sorted(ref.get(T, []), reverse=True)[:4]})
+            missing.append((inp["name"].replace("Any item carrying · ", "") + f" (as {T}, one type per job)", short,
+                            "mine/refine: " + ", ".join(ores) if ores else "no refine gives it", ref.get(T, [])))
 
         def need_inputs(rid, runs, d):
             for inp in REC[rid]["inputs_per_run"]:
@@ -287,7 +299,7 @@ class Engine:
         n = 10 ** 9
         for inp in self.REC[rid]["inputs_per_run"]:
             if inp.get("type_id"): h = have.get(inp["name"], 0)
-            else: h = sum(have.get(t["type_name"], 0) for t in inp.get("qualifying_types", []))
+            else: h = max([have.get(t["type_name"], 0) for t in inp.get("qualifying_types", [])] or [0])   # one type per job
             n = min(n, int(h // inp["per_run"]) if inp["per_run"] > 0 else n)
         return n
 
@@ -353,7 +365,9 @@ class Engine:
             out.append({"rid": rid, "qty": qty, "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
                         "steps": [{"depth": d, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": n,
                                    "facs": list(self.REC[r]["facs"])} for d, r, n in sorted(steps, key=lambda s: -s[0])],
-                        "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing]})
+                        "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing],
+                        "have": [{"name": n, "use": u, "hold": self.last_have.get(n, 0)}
+                                 for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
             all_missing += missing
         return {"items": out, "shopping": self.shopping(all_missing, items), "t": time.time()}
 
@@ -550,9 +564,9 @@ class Engine:
                         for inp in r["inputs_per_run"]:      # book the inputs so the next job/step this round doesn't count them
                             if inp.get("type_id"): have[inp["name"]] = have.get(inp["name"], 0) - inp["per_run"] * k
                             else:
-                                q = inp["per_run"] * k
-                                for t in inp.get("qualifying_types", []):
-                                    u = min(have.get(t["type_name"], 0), q); have[t["type_name"]] = have.get(t["type_name"], 0) - u; q -= u
+                                q = inp["per_run"] * k     # one type per job: it came out of the type with the most
+                                t = max((x["type_name"] for x in inp.get("qualifying_types", [])), key=lambda n: have.get(n, 0), default=None)
+                                if t: have[t] = have.get(t, 0) - q
                         n = min(n - k, self.can_run(rid, have))
                         ready = self.any_ready()                         # also refreshes the Facilities tab after EVERY start
                         if r["kind"] != "refine" and ready:              # a job finished while this one was being set up:
