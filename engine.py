@@ -56,6 +56,12 @@ def is_pile(o):
     return grp in ("Salvage", "Salvageable Debris") or "salvage" in (o.get("type_name") or "").lower()
 
 
+def tidy(m, cap=600):
+    """A game message for the log: lists of stack ids shrink to a count, so the reason after them isn't cut off."""
+    m = re.sub(r"\[?\d{9,}(?:\s*,\s*\d{9,})+\]?", lambda x: f"({len(re.findall(r'\d{9,}', x.group(0)))} stacks)", str(m))
+    return m if len(m) <= cap else m[:cap] + " …"
+
+
 class Engine:
     def __init__(self, call, log=print, skip=(), on_read=None):
         self.call, self.log = call, log
@@ -400,12 +406,20 @@ class Engine:
             if sum(s["quantity"] for s in inp.get("stacks", [])) < inp["per_run"] * runs - 1e-9: return pick
         def cover(inp):
             """The biggest stacks until they cover the job: the fallback pick, and what the inputs not chosen yet
-            stand in with during previews (left out, the game draws one stack of its own and the preview fails)."""
-            grp, have = [], 0
-            for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"]):
-                if have >= inp["per_run"] * runs - 1e-9: break
-                grp.append(str(s["item_id"])); have += s["quantity"]
-            return grp
+            stand in with during previews (left out, the game draws one stack of its own and the preview fails).
+            An input draws from ONE type of material, so the stacks all come from the type that covers best."""
+            by = {}
+            for s in inp.get("stacks", []): by.setdefault(s.get("type_name"), []).append(s)
+            best = []
+            for sts in by.values():
+                sts = sorted(sts, key=lambda s: -s["quantity"])[:STACK_CAP]
+                grp, have = [], 0
+                for s in sts:
+                    if have >= inp["per_run"] * runs - 1e-9: break
+                    grp.append(s); have += s["quantity"]
+                key = (have >= inp["per_run"] * runs - 1e-9, -len(grp) if have >= inp["per_run"] * runs - 1e-9 else have)
+                if not best or key > best[0]: best = [key, grp]
+            return [str(s["item_id"]) for s in (best[1] if best else [])]
         inps = full.get("inputs_per_run", [])
         for i, inp in enumerate(inps):
             stacks = sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])
@@ -420,8 +434,8 @@ class Engine:
                 for s in [x for x in stacks if x not in alone][:self.MAX_PREVIEWS - len(sets)]:
                     grp, have = [s], s["quantity"]
                     for f in stacks:
-                        if have >= need - 1e-9: break
-                        if f is not s: grp.append(f); have += f["quantity"]
+                        if have >= need - 1e-9 or len(grp) >= STACK_CAP: break
+                        if f is not s and f.get("type_name") == s.get("type_name"): grp.append(f); have += f["quantity"]   # one type per input
                     if have >= need - 1e-9: sets.append(grp)
             cands = []
             for grp in sets:
@@ -463,7 +477,7 @@ class Engine:
         if not junk or vol < force_m3: self.say(f"hold full: only {vol:.0f} m3 of leftovers to drop, need {force_m3:.0f}"); return
         r = self.call("jettison", item_ids=[str(i["item_id"]) for i in junk])
         self.say(f"hold full: jettisoned {len(junk)} leftover stacks ({vol:.0f} m3) into one can" if not r.get("code")
-                 else "jettison refused: " + str(r.get("message"))[:120])
+                 else "jettison refused: " + tidy(r.get("message")))
 
     def build(self, t_rid, qty, minutes=240, keep=False):
         """Build qty of the target. True when done, False when stuck or out of time (Stopped when told to stop)."""
@@ -494,7 +508,10 @@ class Engine:
             for n in self.capped:      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
                 big = [m["quantity"] for j in J.values() if j and j.get("state") != "ready" for m in j.get("makes", []) if m["type_name"] == n]
                 if n in pend: pend[n] = max([q for q in big if q > self.cap_min[n]] or [0])
-            steps, missing, _ = self.plan(self.plan_have, pend, t_rid, goal - done)
+            steps, missing, _ = self.plan(have, pend, t_rid, goal - done)
+            if any(r != t_rid and self.REC[r]["kind"] != "refine" and self.out_name(r) in self.capped for _, r, _ in steps):
+                # still short of a type past the stack cap: plan it as the one stack that will count
+                steps, missing, _ = self.plan(self.plan_have, pend, t_rid, goal - done)
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
@@ -543,9 +560,9 @@ class Engine:
                     else:
                         m = str(res.get('message') or res)
                         if "not even one run" in m:
-                            if self._nocover.get(rid) != sig: self.say(f"{r['name']}: what's here can't cover a run yet: {m[:140]}")
+                            if self._nocover.get(rid) != sig: self.say(f"{r['name']}: what's here can't cover a run yet: {tidy(m)}")
                             self._nocover[rid] = sig
-                        else: self.say(f"{r['name']} x{k} refused: {m[:160]}")
+                        else: self.say(f"{r['name']} x{k} refused: {tidy(m)}")
                         break
             running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip) or started
             if not running and missing:
@@ -641,7 +658,7 @@ class Engine:
                 if r.get("code"):
                     m = str(r.get("message") or r.get("code"))
                     if any(w in m.lower() for w in ("full", "cargo", "capacity", "room")): self.say("hold full: stopping"); break
-                    self.say(f"  could not take {name}: {m[:100]}"); skipped.add(str(b)); continue
+                    self.say(f"  could not take {name}: {tidy(m)}"); skipped.add(str(b)); continue
                 n += 1; self.say(f"  took {name} ({p['distance'] / 1000:.1f} km)"); self.wait(2)
         finally:
             self.read_cargo()
