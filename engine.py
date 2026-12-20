@@ -461,7 +461,15 @@ class Engine:
                 key = (have >= inp["per_run"] * runs - 1e-9, -len(grp) if have >= inp["per_run"] * runs - 1e-9 else have)
                 if not best or key > best[0]: best = [key, grp]
             return [str(s["item_id"]) for s in (best[1] if best else [])]
-        inps = full.get("inputs_per_run", [])
+        # the game sends a named stack to the FIRST input that takes its material (Nest: two C-Salt inputs, and the big
+        # C-Salt only fits the second, so naming it is a SlotMismatch). A material an earlier input takes is never
+        # named for a later one: the game fills that input by itself from what is left.
+        inps, claimed = [], set()
+        for inp in full.get("inputs_per_run", []):
+            kinds = {inp["name"]} if inp.get("type_id") else {t["type_name"] for t in inp.get("qualifying_types", [])}
+            inps.append(dict(inp, stacks=[x for x in inp.get("stacks", []) if x.get("type_name") not in claimed]))
+            claimed |= kinds
+        inps = [x for x in inps if x["stacks"]]
         for i, inp in enumerate(inps):
             stacks = sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])
             base = cover(inp)
