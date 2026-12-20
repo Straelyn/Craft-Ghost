@@ -648,37 +648,47 @@ class Engine:
         return len(queue)
 
     # ---------- refuel: fill the ship's tank from the fuel in cargo (the HUD fuel widget's Load) ----------
+    @staticmethod
+    def tank_room(v):
+        """kg still free in the online tanks, from each tank's own reading (fuel_capacity can lag behind)."""
+        t = [x for x in (v.get("fuel_tanks") or []) if x.get("online", True)]
+        if t: return sum(max(0, (x.get("capacity") or 0) - (x.get("fuel") or 0)) for x in t)
+        return max(0, (v.get("fuel_capacity") or 0) - (v.get("fuel") or 0))
+
     def refuel_all(self):
+        """Fill every tank: a load goes into ONE tank, so keep loading until no tank has room or a load gains nothing."""
         v = self.call("get_vitals")
-        cap, fuel = v.get("fuel_capacity") or 0, v.get("fuel") or 0
-        if not cap:
+        if not (v.get("fuel_tanks") or v.get("fuel_capacity")):
             self.say("refuel: the game gave no fuel tank reading"); return 0
-        start = fuel
+        start = fuel = v.get("fuel") or 0
         totals = {}
         for i in self.call("list_cargo").get("items", []):
             if i.get("is_fuel"):
                 t = totals.setdefault(i["type_id"], [i["type_name"], 0]); t[1] += i["quantity"]
         if not totals:
-            self.say(f"refuel: no fuel in cargo (tank {fuel:,.0f} / {cap:,.0f})"); return 0
+            self.say(f"refuel: no fuel in cargo (tank {fuel:,.0f}, room {self.tank_room(v):,.0f} kg)"); return 0
+        room = self.tank_room(v)
         for tid, (name, qty) in sorted(totals.items(), key=lambda kv: -kv[1][1]):   # the fuel you carry most of first
-            for _ in range(20):   # a load can stop short (one tank module at a time): repeat while it gains
+            for _ in range(40):   # one tank per load: repeat while it gains
                 self.check()
-                if fuel >= cap - 1: break
+                if room < 1: break
                 r = self.call("refuel", type_id=tid, amount=0)
                 if r.get("code"):
-                    self.say(f"refuel with {name} refused: {r.get('message') or r.get('code')}"); break
+                    if r.get("code") != "tank_full": self.say(f"refuel with {name} refused: {r.get('message') or r.get('code')}")
+                    break
                 want = r.get("requested") or 0
                 now, still = fuel, 0
                 for _ in range(15):   # the load lands a few seconds after the call (pending): wait for it, 1 read per 2 s
                     self.wait(2)
-                    n = self.call("get_vitals").get("fuel") or now
+                    v = self.call("get_vitals"); n = v.get("fuel") or now
                     still = still + 1 if n <= now + 0.5 else 0
                     now = n
-                    if (want and now >= fuel + want - 1) or now >= cap - 1 or (still >= 3 and now > fuel) or still >= 5: break
+                    if (want and now >= fuel + want - 1) or (still >= 3 and now > fuel) or still >= 5: break
                 if now <= fuel + 0.5: break
-                fuel = now
-            if fuel >= cap - 1: break
-        self.say(f"refuel: tank {start:,.0f} -> {fuel:,.0f} / {cap:,.0f} kg" + ("  (full)" if fuel >= cap - 1 else ""))
+                self.say(f"   loaded {now - fuel:,.0f} kg {name}")
+                fuel, room = now, self.tank_room(v)
+            if room < 1: break
+        self.say(f"refuel: {start:,.0f} -> {fuel:,.0f} kg" + ("  (every tank full)" if room < 1 else f"  ({room:,.0f} kg room left)"))
         self.read_cargo()
         return fuel - start
 
