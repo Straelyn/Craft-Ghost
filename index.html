@@ -258,11 +258,20 @@ function planHTML(){
     ${it.steps.map(s => `<div class="step">${'&nbsp;&nbsp;'.repeat(s.depth*2)}<span class="k">${esc(s.kind)}</span>${esc(s.name)} ×${fmt(s.runs)} <span class="f">[${esc(s.facs.join(' / '))}]</span></div>`).join('')}
     ${it.missing.length ? it.missing.map(m => `<div class="bad">short: ${esc(m.what)} ${fmt(m.short, 1)} <span class="alts">(${esc(m.hint)})</span></div>`).join('') : '<div class="ok">nothing missing</div>'}</div>`).join('');
 }
+function leftText(j){
+  if (j.state === 'ready' || !(j.ends || j.left)) return '';
+  const s = Math.max(0, Math.round(j.ends ? j.ends - Date.now() / 1000 : j.left));
+  if (!s) return 'done…';
+  return s >= 3600 ? `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m` : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+setInterval(() => document.querySelectorAll('td.left[data-ends]').forEach(td => {   // tick every second between reads
+  const e = +td.dataset.ends; if (e) td.textContent = leftText({ends: e, state: 'running'});
+}), 1000);
 function facHTML(){
   if (!S.jobs.length) return `<div class="note">${S.error ? esc(S.error) : 'reading facilities…'}</div>`;
   return `<table><tr><th>Facility</th><th>State</th><th>Making</th><th class="r">Left</th><th></th></tr>` + S.jobs.map(j => `
     <tr class="${j.parked ? 'parked' : ''}"><td>${esc(j.name)}</td><td class="state-${esc(j.state)}">${j.parked ? 'left alone' : esc(j.state)}</td>
-    <td>${esc(j.makes)}</td><td class="r">${j.left ? fmt(j.left) + ' s' : ''}</td>
+    <td>${esc(j.makes)}</td><td class="r left" data-ends="${j.ends || ''}">${leftText(j)}</td>
     <td class="r"><button class="btn sm" data-park="${j.module_id}" data-on="${j.parked ? 0 : 1}" title="${j.parked ? 'Let builds use it again' : 'Builds never touch it (something parked in it)'}">${j.parked ? 'Use' : 'Leave alone'}</button></td></tr>`).join('') + `</table>
     <div class="note">Builds never touch a facility set to <b>Leave alone</b>: handy when something is parked in it.</div>`;
 }

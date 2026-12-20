@@ -17,6 +17,7 @@ import json, math, re, time, threading
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
 JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
 ROUND_S = 30
+BATCH = 10            # prints/assemblies wait for at least this many runs while their input is still being refined
 TAKE_M = 2200          # take (the harpoon) reaches about this far; fly closer to anything beyond it
 POCKET = "pockets inside other rocks (find with the Analyzer)"
 # Which rocks hold each regolith (from the game's type data, Cycle 8).
@@ -64,6 +65,7 @@ class Engine:
         self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
         self._vol = {}
         self.OFF = set()
+        self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
 
     # ---------- small helpers ----------
     def wait(self, s):
@@ -142,9 +144,19 @@ class Engine:
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have
 
+    @staticmethod
+    def feeds(r, pend):
+        """Does a running job make something this recipe takes?"""
+        for inp in r["inputs_per_run"]:
+            if inp.get("type_id"):
+                if pend.get(inp["name"], 0) > 0: return True
+            elif any(pend.get(t["type_name"], 0) > 0 for t in inp.get("qualifying_types", [])): return True
+        return False
+
     def any_ready(self):
         """One light read: has any facility we use finished? (Picking stacks for a print can take ~30 s.)"""
         mods = self.call("list_industry").get("modules", [])
+        self.on_read(jobs=mods)          # the Facilities tab shows a job right after it starts
         return any((m.get("job") or {}).get("state") == "ready" for m in mods if m["module_id"] not in self.skip)
 
     def read_jobs(self):
@@ -335,6 +347,8 @@ class Engine:
             for inp in full.get("inputs_per_run", []):
                 pick += [str(s["item_id"]) for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])[:4]]
             return pick
+        for inp in full.get("inputs_per_run", []):    # an input the stacks can't cover: every preview would fail, skip them
+            if sum(s["quantity"] for s in inp.get("stacks", [])) < inp["per_run"] * runs - 1e-9: return pick
         for inp in full.get("inputs_per_run", []):
             stacks = sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])
             if len(stacks) < 2: continue
@@ -352,7 +366,11 @@ class Engine:
             cands = []
             for grp in sets:
                 self.check()
-                st = self.preview_stats(mod, rid, runs, pick + [str(x["item_id"]) for x in grp])
+                key = (rid, inp["name"], grp[0]["item_id"]) if len(grp) == 1 else None
+                if key in self._seen: st = self._seen[key]      # checked before: no new preview
+                else:
+                    st = self.preview_stats(mod, rid, runs, pick + [str(x["item_id"]) for x in grp])
+                    if key and st is not None: self._seen[key] = st
                 if st is not None: cands.append((grp, [str(x["item_id"]) for x in grp], st))
             if not cands: continue
             if len(cands) == 1 or all(c[2] == cands[0][2] for c in cands):
@@ -412,7 +430,8 @@ class Engine:
             items, have = self.read_cargo()
             if have.get(T_OUT, 0) >= goal:
                 self.say(f"DONE: {have.get(T_OUT, 0) - start_count:.0f} x {T_OUT} built"); return True
-            steps, missing, _ = self.plan(have, self.pending_of(J), t_rid, goal - have.get(T_OUT, 0))
+            pend = self.pending_of(J)
+            steps, missing, _ = self.plan(have, pend, t_rid, goal - have.get(T_OUT, 0))
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
@@ -421,6 +440,8 @@ class Engine:
                 r = self.REC[rid]
                 n = min(runs, self.can_run(rid, have))
                 if n <= 0: continue
+                if r["kind"] != "refine" and n < min(BATCH, runs, max(r["facs"].values())) and self.feeds(r, pend):
+                    continue   # more of its input is being refined: wait for a bigger job instead of a run or two
                 # spread the runs over EVERY idle facility that can make it (was: one facility per step per round)
                 free = [(ft, m, mx) for ft, mx in r["facs"].items() for m in self.FAC.get(ft, []) if m in idle]
                 while n > 0 and free:

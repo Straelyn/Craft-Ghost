@@ -350,9 +350,19 @@ view = {"cargo": None, "jobs": [], "t": 0, "error": None, "system": None, "warn"
 POWER_OFF = "ship is powered off, so its facilities are offline: plans work, power up to build"
 
 
+ENDS = {}     # (module, job id) -> when the job ends (epoch s), fixed at the first read that saw it
+
+
 def on_read(cargo=None, jobs=None):
     if cargo is not None: view["cargo"] = cargo
-    if jobs is not None: view["jobs"] = jobs
+    if jobs is not None:
+        view["jobs"] = jobs; now = time.time(); live = set()
+        for m in jobs:
+            j = m.get("job") or {}
+            if j.get("seconds_left") is not None and j.get("state") != "ready":
+                k = (m.get("module_id"), j.get("job_id")); live.add(k)
+                ENDS.setdefault(k, now + float(j["seconds_left"]))   # the page counts down from this on its own
+        for k in [k for k in ENDS if k not in live]: ENDS.pop(k, None)
     view["t"] = time.time(); view["error"] = None
 
 
@@ -447,6 +457,7 @@ def jobs_view():
         out.append({"module_id": m.get("module_id"), "name": m.get("name") or m.get("type_name"), "type": m.get("type_name"),
                     "parked": int(m.get("module_id") or 0) in E.skip, "state": j.get("state") or "idle",
                     "recipe": j.get("recipe"), "left": j.get("seconds_left"),
+                    "ends": ENDS.get((m.get("module_id"), j.get("job_id"))),
                     "makes": ", ".join(f"{x['quantity']:,.0f} {x['type_name']}" for x in (j.get("makes") or [])[:2])})
     return out
 
