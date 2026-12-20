@@ -93,7 +93,7 @@
   .log{font:11px/1.35 Consolas,monospace;white-space:pre-wrap;color:#aeb9c0}
   .log .done{color:var(--good)} .log .stuck{color:var(--bad)} .log .q{color:var(--accent);border:none;display:inline}
   .msg{color:var(--dim);min-height:15px;font-size:11px}
-  .msg.bad{color:var(--bad)} .msg.good{color:var(--good)}
+  .msg.bad{color:var(--bad)} .msg.good{color:var(--good)} .msg.warn{color:var(--warn)}
   tr.parked td{color:var(--dim);font-style:italic}
   .state-running{color:var(--accent)} .state-ready{color:var(--good)}
 </style>
@@ -164,7 +164,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (n, d=0) => Number(n).toLocaleString('en-US', {maximumFractionDigits:d, minimumFractionDigits:d});
 const tons = kg => kg >= 1000 ? fmt(kg/1000, 1) + ' t' : fmt(kg) ;
-let S = null, targets = [], tab = 'shop', queue = [], qDirty = 0;
+let S = null, prevRun = null, targets = [], tab = 'shop', queue = [], qDirty = 0;
 
 async function act(body){
   try{ return await (await fetch('/act', {method:'POST', body:JSON.stringify(body)})).json(); }
@@ -320,8 +320,11 @@ $('chars').onclick = async e => {
 async function poll(){
   try{ S = await (await fetch('/state')).json(); }catch(e){ $('conn').textContent = 'app not reachable'; $('dot').className = 'dot off'; return; }
   const run = S.running;
+  if (prevRun && !run) msg(S.last ? S.last.text : '', S.last ? S.last.cls : '');   // a task ended: say how, not "building…"
+  prevRun = run;
+  if (run === 'build') msg(S.waiting ? 'waiting for materials: mine or loot what the Shopping list shows' : 'building…', S.waiting ? 'warn' : 'good');
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
-  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>` : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}: see Shopping list</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
   $('pairb').hidden = !unpaired; if (S.pairing.running) $('conn').textContent = S.pairing.status;
   if (S.version) document.querySelector('.title b').title = 'CRAFT//GHOST v' + S.version;

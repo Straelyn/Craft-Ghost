@@ -399,12 +399,16 @@ def run(kind, fn):
         work["running"] = kind; E.stop.clear()
 
     def go():
+        work["last"] = None
         try:
-            fn()
+            r = fn()
+            work["last"] = r if isinstance(r, dict) else {"text": f"{kind} done", "cls": "good"}
         except eng.Stopped:
             log("stopped"); gp.call("stop") if kind == "scoop" else None
+            work["last"] = {"text": f"{kind} stopped", "cls": ""}
         except Exception as e:
             log(f"{kind} failed: {e}")
+            work["last"] = {"text": f"{kind} failed: {e}"[:140], "cls": "bad"}
         finally:
             work["running"] = None; work["item"] = None
     threading.Thread(target=go, daemon=True).start()
@@ -422,11 +426,14 @@ def do_build():
     if not ensure_loaded(force=True): raise RuntimeError(view["error"])     # fresh: the ship may have powered up
     if E.all_offline(): raise RuntimeError(POWER_OFF)
     q = queue_rids()
-    if not q: log("the queue is empty"); return
+    if not q: log("the queue is empty"); return {"text": "the queue is empty", "cls": "bad"}
     done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n))
     if E.last_shopping: work["shopping"] = E.last_shopping
     if done:   # take finished items off the queue
         settings["queue"] = settings["queue"][done:]; save_settings()
+    if done >= len(q): return {"text": "queue built", "cls": "good"}
+    if E.last_shopping: return {"text": "stuck: short of materials, see Shopping list. Build queue again once you have them", "cls": "bad"}
+    return {"text": "build ended before the queue was done: see Log", "cls": "bad"}
 
 
 def idle_poll():
@@ -479,9 +486,9 @@ class H(BaseHTTPRequestHandler):
         if path == "/state":
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
-                "jobs": jobs_view(), "running": work["running"], "item": work["item"], "loaded": work["loaded"],
+                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"],
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
-                "plan": work["plan"], "shopping": work["shopping"], "log": list(logbuf)[-200:],
+                "plan": work["plan"], "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
         if path == "/targets":

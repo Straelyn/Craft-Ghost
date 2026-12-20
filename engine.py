@@ -65,6 +65,8 @@ class Engine:
         self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
         self._vol = {}
         self.OFF = set()
+        self.waiting = None   # "waiting for materials" while a build is stuck but still watching the hold
+        self._nocover = {}    # recipe -> what its inputs held when the game said they cover not even one run
         self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
 
     # ---------- small helpers ----------
@@ -143,6 +145,14 @@ class Engine:
         cs = c.get("containers", [])
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have
+
+    def input_sig(self, rid, have):
+        """What this recipe's inputs hold right now (a change means a refused job is worth another try)."""
+        names = set()
+        for inp in self.REC[rid]["inputs_per_run"]:
+            if inp.get("type_id"): names.add(inp["name"])
+            else: names.update(t["type_name"] for t in inp.get("qualifying_types", []))
+        return tuple(sorted((n, round(have.get(n, 0), 1)) for n in names))
 
     @staticmethod
     def feeds(r, pend):
@@ -440,6 +450,8 @@ class Engine:
                 r = self.REC[rid]
                 n = min(runs, self.can_run(rid, have))
                 if n <= 0: continue
+                sig = self.input_sig(rid, have)
+                if self._nocover.get(rid) == sig: continue    # refused for this exact cargo already: wait for a change
                 if r["kind"] != "refine" and n < min(BATCH, runs, max(r["facs"].values())) and self.feeds(r, pend):
                     continue   # more of its input is being refined: wait for a bigger job instead of a run or two
                 # spread the runs over EVERY idle facility that can make it (was: one facility per step per round)
@@ -467,16 +479,29 @@ class Engine:
                         if r["kind"] != "refine" and self.any_ready():   # a job finished while this one was being set up:
                             again = True; break                          # collect it and refill now, not after every start
                     else:
-                        self.say(f"{r['name']} x{k} refused: {str(res.get('message') or res)[:160]}")
+                        m = str(res.get('message') or res)
+                        if "not even one run" in m:
+                            if self._nocover.get(rid) != sig: self.say(f"{r['name']}: what's here can't cover a run yet: {m[:140]}")
+                            self._nocover[rid] = sig
+                        else: self.say(f"{r['name']} x{k} refused: {m[:160]}")
                         break
             running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip) or started
             if not running and missing:
-                self.say("STUCK - nothing can run. Short:")
-                for w, sh, h, _ in missing: self.say(f"   {w}: {sh:,.1f} ({h})")
                 self.last_shopping = self.shopping(missing, items)
-                return False
-            if time.time() > end: self.say("time up"); return False
+                if time.time() > end:
+                    self.say("STUCK - gave up waiting for materials. Short:")
+                    for w, sh, h, _ in missing: self.say(f"   {w}: {sh:,.1f} ({h})")
+                    self.waiting = None; return False
+                if not self.waiting:      # say it once, then keep checking the hold every round
+                    self.say("waiting for materials (checks the hold every 30 s; mine or loot and it carries on). Short:")
+                    for w, sh, h, _ in missing: self.say(f"   {w}: {sh:,.1f} ({h})")
+                self.waiting = "waiting for materials"
+            else:
+                if self.waiting: self.say("materials arrived: carrying on")
+                self.waiting = None
+            if time.time() > end: self.say("time up"); self.waiting = None; return False
             if again: continue
+            if started: J = self.read_jobs()     # the Facilities tab shows the new jobs now, not next round
             left = [j.get("seconds_left") or ROUND_S for j in J.values() if j and j.get("state") != "ready"]
             self.wait(max(5, min(ROUND_S, (min(left) + 2) if left else ROUND_S)))
 
