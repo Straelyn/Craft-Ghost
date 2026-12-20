@@ -182,6 +182,13 @@ class Engine:
         res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=ids)
         if res.get("started"): return res
         m = str(res.get("message") or res).lower()
+        if "in reach" in m:     # short in the named stacks, and the game lists more of that type it can reach: add them, once
+            more = [x for x in re.findall(r"\b\d{9,}\b", m.split("in reach", 1)[1]) if x not in ids]
+            if more:
+                self.say(f"short in the stacks named: adding {len(more)} more the game can reach")
+                res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=list(ids) + more)
+                if res.get("started"): return res
+                m = str(res.get("message") or res).lower()
         if "deadline" not in m and "may or may not" not in m: return res
         for _ in range(3):
             self.wait(3)
