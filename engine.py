@@ -478,7 +478,8 @@ class Engine:
                                 for t in inp.get("qualifying_types", []):
                                     u = min(have.get(t["type_name"], 0), q); have[t["type_name"]] = have.get(t["type_name"], 0) - u; q -= u
                         n = min(n - k, self.can_run(rid, have))
-                        if r["kind"] != "refine" and self.any_ready():   # a job finished while this one was being set up:
+                        ready = self.any_ready()                         # also refreshes the Facilities tab after EVERY start
+                        if r["kind"] != "refine" and ready:              # a job finished while this one was being set up:
                             again = True; break                          # collect it and refill now, not after every start
                     else:
                         m = str(res.get('message') or res)
