@@ -176,6 +176,24 @@ class Engine:
         self.on_read(jobs=mods)
         return {m["module_id"]: m.get("job") for m in mods}
 
+    def start_job(self, mod, rid, k, ids):
+        """start_job, but a call that timed out ("may or may not have gone through") is checked on the facility:
+        the game often starts the job and only the reply is lost."""
+        res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=ids)
+        if res.get("started"): return res
+        m = str(res.get("message") or res).lower()
+        if "deadline" not in m and "may or may not" not in m: return res
+        for _ in range(3):
+            self.wait(3)
+            r = self.call("list_industry")
+            if r.get("code"): continue
+            mods = r.get("modules", []); self.on_read(jobs=mods)
+            if any(x.get("module_id") == mod and x.get("job") for x in mods):
+                self.say(f"start x{k} timed out but the job is running")
+                return {"started": True}
+            return res
+        return res
+
     # ---------- planner ----------
     def plan(self, have, pending, t_rid, qty, avail=None):
         """Walk target -> inputs against cargo+pending (or an avail carried over from earlier queue items).
@@ -463,12 +481,12 @@ class Engine:
                     ft, mod, mx = free.pop(0)
                     k = max(1, min(mx, n, -(-n // (len(free) + 1))))       # an even share, capped by the facility's max runs
                     ids = self.pick_best(mod, rid, k)
-                    res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=ids)
+                    res = self.start_job(mod, rid, k, ids)
                     cap = re.search(r"at most (\d+)", str(res.get("message") or res)) if not res.get("started") else None
                     if cap and 0 < int(cap.group(1)) < k:      # the game says how many these stacks allow: start that many now
                         self.say(f"{r['name']} x{k} too many for these stacks: starting x{cap.group(1)}")
                         k = int(cap.group(1))
-                        res = self.call("start_job", module_id=mod, recipe_id=rid, runs=k, item_ids=ids)
+                        res = self.start_job(mod, rid, k, ids)
                     if res.get("started"):
                         self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
                         for inp in r["inputs_per_run"]:      # book the inputs so the next job/step this round doesn't count them
