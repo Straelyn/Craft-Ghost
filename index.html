@@ -41,7 +41,10 @@
   .seg button.on{background:#1f2a31;color:var(--hi)}
   .seg button:hover{color:var(--hi)}
   .seg.chars[hidden]{display:none} .seg.chars button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .picks{max-height:170px;overflow:auto;margin-top:4px;border:1px solid var(--line)}
+  .findwrap{position:relative}
+  .picks{position:absolute;left:0;right:0;top:100%;z-index:20;max-height:260px;overflow:auto;margin-top:2px;border:1px solid var(--line);background:#0d1215;box-shadow:0 6px 18px rgba(0,0,0,.55)}
+  .picks[hidden]{display:none}
+  .picks::-webkit-scrollbar{width:8px} .picks::-webkit-scrollbar-track{background:#0d1215} .picks::-webkit-scrollbar-thumb{background:#2a343b;border-radius:4px}
   .pick{display:flex;justify-content:space-between;gap:8px;padding:2px 6px;cursor:pointer;border-bottom:1px solid rgba(29,37,43,.7)}
   .pick:hover{background:rgba(217,164,65,.14);color:var(--hi)}
   .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap}
@@ -98,8 +101,10 @@
     <div class="left">
       <div class="sec">
         <div class="lbl" style="margin-bottom:3px">Add to queue · click an item</div>
+        <div class="findwrap">
         <input type="text" id="find" placeholder="Find what to build: Thruster, Lens Rack, Anchor…" autocomplete="off">
-        <div class="picks" id="picks"></div>
+        <div class="picks" id="picks" hidden></div>
+        </div>
       </div>
       <div class="sec row" style="justify-content:space-between">
         <span class="lbl">Queue · built top to bottom</span>
@@ -163,13 +168,21 @@ async function loadTargets(){
 }
 function drawPicks(){
   const f = $('find').value.trim().toLowerCase();
+  $('picks').hidden = !f;                       // a dropdown only while typing: the queue keeps the space
   const list = targets.filter(t => !f || t.name.toLowerCase().includes(f) || t.recipe.toLowerCase().includes(f)).slice(0, 80);
   $('picks').innerHTML = list.length ? list.map(t => `<div class="pick" data-n="${esc(t.name)}"><span>${esc(t.name)}</span><i>${esc(t.facs.join(' / '))}</i></div>`).join('')
     : `<div class="empty" style="padding:4px 6px">${targets.length ? 'nothing matches' : 'loading what this ship can build…'}</div>`;
 }
 $('find').oninput = drawPicks;
-$('find').onkeydown = e => { if (e.key === 'Enter'){ const p = document.querySelector('.pick'); if (p) addQ(p.dataset.n); } };
-$('picks').onclick = e => { const p = e.target.closest('.pick'); if (p) addQ(p.dataset.n); };
+const closePicks = () => { $('find').value = ''; drawPicks(); };
+$('find').onkeydown = e => {
+  if (e.key === 'Enter'){ const p = document.querySelector('.pick'); if (p){ addQ(p.dataset.n); closePicks(); } }
+  if (e.key === 'Escape') closePicks();
+};
+$('picks').onmousedown = e => e.preventDefault();   // keep focus in the box while clicking a pick
+$('picks').onclick = e => { const p = e.target.closest('.pick'); if (p){ addQ(p.dataset.n); closePicks(); } };
+$('find').onblur = () => { $('picks').hidden = true; };
+$('find').onfocus = drawPicks;
 
 // ---------- queue ----------
 function addQ(name){
