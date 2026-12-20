@@ -379,9 +379,20 @@ class Engine:
             return pick
         for inp in full.get("inputs_per_run", []):    # an input the stacks can't cover: every preview would fail, skip them
             if sum(s["quantity"] for s in inp.get("stacks", [])) < inp["per_run"] * runs - 1e-9: return pick
-        for inp in full.get("inputs_per_run", []):
+        def cover(inp):
+            """The biggest stacks until they cover the job: the fallback pick, and what the inputs not chosen yet
+            stand in with during previews (left out, the game draws one stack of its own and the preview fails)."""
+            grp, have = [], 0
+            for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"]):
+                if have >= inp["per_run"] * runs - 1e-9: break
+                grp.append(str(s["item_id"])); have += s["quantity"]
+            return grp
+        inps = full.get("inputs_per_run", [])
+        for i, inp in enumerate(inps):
             stacks = sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])
-            if len(stacks) < 2: continue
+            base = cover(inp)
+            if len(stacks) < 2: pick += base; continue
+            rest = [x for later in inps[i + 1:] for x in cover(later)]
             need = inp["per_run"] * runs
             name = inp["name"].replace("Any item carrying · ", "")
             alone = [s for s in stacks if s["quantity"] >= need - 1e-9]
@@ -399,10 +410,10 @@ class Engine:
                 key = (rid, inp["name"], grp[0]["item_id"]) if len(grp) == 1 else None
                 if key in self._seen: st = self._seen[key]      # checked before: no new preview
                 else:
-                    st = self.preview_stats(mod, rid, runs, pick + [str(x["item_id"]) for x in grp])
+                    st = self.preview_stats(mod, rid, runs, pick + [str(x["item_id"]) for x in grp] + rest)
                     if key and st is not None: self._seen[key] = st
                 if st is not None: cands.append((grp, [str(x["item_id"]) for x in grp], st))
-            if not cands: continue
+            if not cands: pick += base; continue      # no preview worked: still name stacks that cover the job
             if len(cands) == 1 or all(c[2] == cands[0][2] for c in cands):
                 pick += cands[0][1]; continue      # all the same: take the first (biggest) and move on
             (grp, ids, st), score = self.rank(cands)
