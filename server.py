@@ -408,7 +408,7 @@ def progress():
         qty = max(1, int(q.get("qty") or 1)); r = E.REC[rid]
         parts = []
         for inp in r["inputs_per_run"]:
-            need = inp["per_run"] * qty
+            need = inp["per_run"] * (E.runs_for(rid, qty) if E.by_kg(rid) else qty)
             names = [inp["name"]] if inp.get("type_id") else [t["type_name"] for t in inp.get("qualifying_types", [])]
             h = sum(have.get(n, 0) for n in names); p = sum(pend.get(n, 0) for n in names)
             parts.append({"name": inp["name"].replace("Any item carrying · ", "any "), "have": h, "pend": p, "need": need})
@@ -564,7 +564,7 @@ class H(BaseHTTPRequestHandler):
             q = []
             for x in (req.get("queue") or [])[:50]:
                 n = str(x.get("name") or "").strip()
-                if n: q.append({"name": n, "qty": max(1, min(9999, int(x.get("qty") or 1)))})
+                if n: q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.REFINE_TARGETS else 9999, int(x.get("qty") or 1)))})
             settings["queue"] = q; save_settings()
             if work["running"] != "build": work["plan"] = None     # a running build keeps its checklist
             r = {"queue": q}

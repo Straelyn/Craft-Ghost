@@ -92,6 +92,8 @@
   .q.cur .n::before{content:"\25B8";color:var(--cyan)}
   .q.cur .n span{display:none}
   .q .qty{min-width:24px;text-align:center;font-variant-numeric:tabular-nums;color:var(--amber-pale)}
+  .q input.qty{width:84px;flex:none;background:#030506;border:1px solid #5ad8d355;color:var(--amber-pale);font:inherit;padding:1px 4px;text-align:right;appearance:textfield;-moz-appearance:textfield}
+  .q input.qty::-webkit-inner-spin-button{appearance:none}
   .q.bad .nm{color:var(--bad);text-decoration:underline dotted}
   .empty{color:var(--dim);padding:8px 0}
   .acts{padding:10px 11px;border-top:1px solid #5ad8d333;display:flex;flex-direction:column;gap:7px;background:#03050699}
@@ -263,9 +265,11 @@ $('find').onblur = () => { $('picks').hidden = true; };
 $('find').onfocus = drawPicks;
 
 // ---------- queue ----------
+const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg', KG_STEP = 10000;   // C-Fuel is queued by the kg
 function addQ(name){
+  const one = byKg(name) ? KG_STEP : 1;
   const last = queue[queue.length-1];
-  if (last && last.name === name) last.qty++; else queue.push({name, qty:1});
+  if (last && last.name === name) last.qty += one; else queue.push({name, qty:one});
   saveQ();
 }
 async function saveQ(){ qDirty = Date.now(); drawQ(); const r = await act({cmd:'queue_set', queue}); if (r.queue) queue = r.queue; drawQ(); }
@@ -278,12 +282,13 @@ function progHTML(i){
 }
 let lastProg = '';
 function drawQ(){
+  if (document.activeElement && document.activeElement.matches('#queue input')) return;   // someone is typing an amount
   const known = new Set(targets.map(t => t.name));
   const cur = S && S.running === 'build' ? S.item : null;
   put($('queue'), queue.length ? queue.map((q, i) => `
     <div class="q ${i === cur ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
       <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
-      <button class="btn ic" data-a="dn" title="One fewer">−</button><span class="qty">${q.qty}</span><button class="btn ic" data-a="up" title="One more">+</button>
+      <button class="btn ic" data-a="dn" title="${byKg(q.name) ? '10,000 kg less' : 'One fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span>` : `<span class="qty">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? '10,000 kg more' : 'One more'}">+</button>
       <button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
       <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${progHTML(i)}`).join('')
     : '<div class="empty">Empty. Pick something above to build.</div>');
@@ -291,13 +296,16 @@ function drawQ(){
 $('queue').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   const i = +b.closest('.q').dataset.i, a = b.dataset.a;
-  if (a === 'up') queue[i].qty++;
-  if (a === 'dn') { if (queue[i].qty > 1) queue[i].qty--; else queue.splice(i, 1); }
+  const one = byKg(queue[i].name) ? KG_STEP : 1;
+  if (a === 'up') queue[i].qty += one;
+  if (a === 'dn') { if (queue[i].qty > one) queue[i].qty -= one; else queue.splice(i, 1); }
   if (a === 'rm') queue.splice(i, 1);
   if (a === 'mu' && i > 0) [queue[i-1], queue[i]] = [queue[i], queue[i-1]];
   if (a === 'md' && i < queue.length-1) [queue[i+1], queue[i]] = [queue[i], queue[i+1]];
   saveQ();
 };
+$('queue').addEventListener('change', e => { const x = e.target; if (!x.matches('input.qty')) return;
+  queue[+x.closest('.q').dataset.i].qty = Math.max(1, Math.round(+x.value) || 1); x.blur(); saveQ(); });
 $('qclear').onclick = () => { queue = []; saveQ(); };
 
 // ---------- actions ----------
@@ -342,7 +350,7 @@ function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
   return S.plan.items.map((it, i) => {
     const n = it.steps.filter(s => s.state === 'done').length, all = it.steps.length, fin = all && n === all;
-    return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.qty} ×</span> ${esc(it.name)}</span>
+    return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.unit ? fmt(it.qty) + ' ' + it.unit : it.qty + ' ×'}</span> ${esc(it.name)}</span>
       <span class="cnt">${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
     ${it.steps.map(stepHTML).join('')}
     ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
