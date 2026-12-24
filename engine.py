@@ -79,6 +79,45 @@ class Engine:
         self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
         self._elig = {}       # (recipe, input name) -> {"seen": stack ids of its materials, "ok": the ones the recipe lists}
         self.items = []
+        self.progs = {}       # queue index -> live progress of that item's steps (see new_prog), for the Plan tab
+        self.prog = self.new_prog()
+
+    # ---------- what each plan step has done so far (the Plan tab checks steps off from this) ----------
+    @staticmethod
+    def new_prog():
+        """done/left: {recipe: runs}; jobs: {facility: (recipe, runs)} started here and not collected yet.
+        left is None until the first round has planned against the real hold; missing is that round's shortfall."""
+        return {"done": {}, "left": None, "jobs": {}, "missing": None, "finished": False}
+
+    def step_ended(self, mod):
+        job = self.prog["jobs"].pop(mod, None)
+        if job: self.prog["done"][job[0]] = self.prog["done"].get(job[0], 0) + job[1]
+
+    @staticmethod
+    def merge_steps(steps):
+        """The same recipe can be planned in several places: one line per recipe, at its deepest spot."""
+        out = {}
+        for d, rid, n in steps:
+            a = out.get(rid, (0, 0)); out[rid] = (max(a[0], d), a[1] + n)
+        return sorted(((d, rid, n) for rid, (d, n) in out.items()), key=lambda s: -s[0])
+
+    def steps_view(self, planned, n):
+        """One queue item's steps with their progress. planned = plan_queue's steps, n = its queue index.
+        A step is done when the latest plan against the real hold needs no more runs of it and none are running."""
+        pr = self.progs.get(n)
+        if not pr or (pr["left"] is None and not pr["finished"]):
+            return [dict(s, state="todo", done=0, running=0, total=s["runs"]) for s in planned]
+        done, left = dict(pr["done"]), {} if pr["finished"] else dict(pr["left"] or {})
+        busy = {}
+        for rid, k in list(pr["jobs"].values()): busy[rid] = busy.get(rid, 0) + k
+        known = {s["rid"] for s in planned}
+        extra = [{"rid": r, "depth": 1, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": 0, "facs": list(self.REC[r]["facs"])}
+                 for r in {**done, **busy, **left} if r not in known and r in self.REC]     # the live plan took another way
+        out = []
+        for s in extra + list(planned):
+            d, b, l = done.get(s["rid"], 0), busy.get(s["rid"], 0), left.get(s["rid"], 0)
+            out.append(dict(s, state="running" if b else "todo" if l > 0 else "done", done=d, running=b, total=d + b + l))
+        return out
 
     # ---------- small helpers ----------
     def wait(self, s):
@@ -390,8 +429,8 @@ class Engine:
         for rid, qty in queue:
             steps, missing, avail = self.plan(have, self.pending_of(J), rid, qty, avail)
             out.append({"rid": rid, "qty": qty, "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
-                        "steps": [{"depth": d, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": n,
-                                   "facs": list(self.REC[r]["facs"])} for d, r, n in sorted(steps, key=lambda s: -s[0])],
+                        "steps": [{"rid": r, "depth": d, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": n,
+                                   "facs": list(self.REC[r]["facs"])} for d, r, n in self.merge_steps(steps)],
                         "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing],
                         "have": [{"name": n, "use": u, "hold": self.last_have.get(n, 0)}
                                  for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
@@ -538,6 +577,7 @@ class Engine:
         while True:
             self.check()
             J = self.read_jobs()
+            for mod in [m for m in self.prog["jobs"] if m in J and not J[m]]: self.step_ended(mod)   # collected by hand in the game
             collected = False
             for mod, j in J.items():
                 if mod in self.skip or not j or j.get("state") != "ready": continue
@@ -547,11 +587,12 @@ class Engine:
                     req = float(m.group(1)) if m else 50
                     self.dump_leftovers(items, self.plan(have, {}, t_rid, qty)[0], req, keep)
                 else:
-                    collected = True
+                    collected = True; self.step_ended(mod)
                     self.say("collected", ", ".join(f"{m['quantity']:.0f} {m['type_name']}" for m in j.get("makes", [])[:3]))
             if collected: J = self.read_jobs()
             items, have = self.read_cargo(); done = self.last_have.get(T_OUT, 0)
             if done >= goal:
+                self.prog.update(finished=True, missing=[])
                 self.say(f"DONE: {done - start_count:.0f} x {T_OUT} built"); return True
             pend = self.pending_of(J)
             for n in self.capped:      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
@@ -562,6 +603,9 @@ class Engine:
             if any(r != t_rid and self.REC[r]["kind"] != "refine" and self.out_name(r) in self.capped for _, r, _ in steps):
                 # still short of a type past the stack cap: plan it as the one stack that will count
                 steps, missing, _ = self.plan(self.plan_have, pend, t_rid, left)
+            need = {}
+            for _, r, n in steps: need[r] = need.get(r, 0) + n
+            self.prog.update(left=need, missing=[{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing])
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
             started, again = 0, False
             for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
@@ -597,6 +641,7 @@ class Engine:
                         res = self.start_job(mod, rid, k, ids)
                     if res.get("started"):
                         self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
+                        self.prog["jobs"][mod] = (rid, k); need[rid] = max(0, need.get(rid, 0) - k)
                         for inp in r["inputs_per_run"]:      # book the inputs so the next job/step this round doesn't count them
                             if inp.get("type_id"): have[inp["name"]] = have.get(inp["name"], 0) - inp["per_run"] * k
                             else:
@@ -636,8 +681,9 @@ class Engine:
 
     def run_queue(self, queue, minutes=240, keep=False, on_item=None):
         """queue = [(rid, qty)], built in order; stops at the first one that gets stuck. Returns how many finished."""
-        self.last_shopping = None
+        self.last_shopping = None; self.progs = {}
         for n, (rid, qty) in enumerate(queue):
+            self.prog = self.progs[n] = self.new_prog()
             if on_item: on_item(n)
             if len(queue) > 1: self.say(f"===== queue {n + 1}/{len(queue)}: {qty} x {self.out_name(rid)} =====")
             if not self.build(rid, qty, minutes, keep):

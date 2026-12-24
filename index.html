@@ -3,134 +3,194 @@
 <head>
 <meta charset="utf-8">
 <title>CRAFT//GHOST</title>
+<!-- the NEXUS typefaces; loaded without holding up the page, and offline the fallbacks in the stylesheet do -->
+<link rel="stylesheet" media="print" onload="this.media='all'" href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@500;600;700&family=IBM+Plex+Mono:wght@400;600&family=Share+Tech+Mono&display=swap">
 <style>
+  /* FRONTIER//NEXUS, Drifter look (saints-look-v2/neon-look.css + look.js + nexus-accents.css), sized for a small window.
+     cyan = frame, lines, active tab · amber = counts and main buttons · coral = look at this. Dark only, no fades. */
   :root{
-    --bg:#07090b; --panel:rgba(14,18,21,.96); --line:#1d252b; --line2:#2a353d;
-    --text:#c9d2d8; --dim:#6f7d86; --hi:#ffffff; --accent:#d9a441; --good:#5fbf7a; --bad:#e0443a; --warn:#e8862a;
+    --ink:#030506; --panel:#070b0c; --field:#050809; --line:#5f7c7926; --line2:#5ad8d344;
+    --text:#d2dcda; --silver:#a2afac; --dim:#7d8d8a; --title:#dcf6f3; --hi:#eefdfb;
+    --cyan:#5ad8d3; --amber:#f2b45c; --amber-pale:#ffd9a0; --accent:var(--amber); --good:#8fe0b8; --bad:#ff8a72; --warn:#f2b45c;
+    --display:"Rajdhani","Bahnschrift","Segoe UI",sans-serif; --data:"IBM Plex Mono",Consolas,monospace; --term:"Share Tech Mono",Consolas,monospace;
+    --cut:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);
   }
-  *{box-sizing:border-box}
-  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:12px/1.3 "Segoe UI",Tahoma,sans-serif}
-  body{background:radial-gradient(ellipse at 70% 10%,#12202a 0%,#07090b 60%)}
-  .win{position:absolute;inset:0;display:flex;flex-direction:column;background:var(--panel)}
-  .title{display:flex;align-items:center;gap:10px;padding:6px 10px;border-bottom:1px solid var(--line2);
-    background:linear-gradient(#182026,#11171b);letter-spacing:.08em;text-transform:uppercase;font-size:11px}
-  .title b{color:var(--hi);font-weight:600}
+  *{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#5ad8d344 transparent}
+  [hidden]{display:none!important}
+  html,body{margin:0;height:100%;background:var(--ink);color:var(--text);font:12px/1.45 var(--data)}
+  body{background:radial-gradient(ellipse 60% 45% at 18% 0%,#0f2121 0%,transparent 70%),var(--ink)}
+  .win{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden}
+  /* header: the title's glow is the light, the ring's hub sits in the corner */
+  .title{position:relative;display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:9px 14px 9px;border-bottom:1px solid #5ad8d344}
+  .title>*{position:relative;z-index:1}
+  .title .ring{position:absolute;z-index:0;right:-120px;top:-120px;width:240px;height:240px;opacity:.55;pointer-events:none}
+  .brand{min-width:0}
+  .eyebrow{font:600 10px/1 var(--display);letter-spacing:.4em;text-transform:uppercase;color:var(--amber);margin-bottom:4px}
+  .title h1{margin:0;font:600 25px/1 var(--display);letter-spacing:.16em;color:var(--title);text-shadow:0 0 18px #5ad8d355,0 0 2px #eefdfb55;white-space:nowrap}
+  .caret{display:inline-block;width:.5em;height:.08em;vertical-align:-.12em;margin-left:.05em;background:var(--cyan);box-shadow:0 0 8px var(--cyan);animation:blink 1.05s steps(1) infinite}
+  body.away .caret{animation:none}
+  @keyframes blink{50%{opacity:0}}
+  @media (prefers-reduced-motion:reduce){.caret{animation:none}}
   .title .sp{flex:1}
-  .stat{color:var(--dim);text-transform:none;letter-spacing:0;font-variant-numeric:tabular-nums}
-  .stat em{color:var(--text);font-style:normal}
-  .dot{width:7px;height:7px;border-radius:50%;background:var(--good);display:inline-block;box-shadow:0 0 6px var(--good)}
+  .stat{color:var(--silver);font:12px/1.3 var(--term);letter-spacing:.03em}
+  .stat em{color:var(--amber-pale);font-style:normal}
+  .link{display:flex;align-items:center;gap:7px;margin-top:5px}
+  .hold{text-align:right;font:600 10px/1.2 var(--display);letter-spacing:.2em;text-transform:uppercase;color:var(--dim);background:#030506b0;padding:3px 6px}
+  .hold em{display:block;font:13px/1.3 var(--data);letter-spacing:0;text-transform:none;color:var(--amber-pale);font-style:normal}
+  .dot{width:7px;height:7px;flex:none;background:var(--good);transform:rotate(45deg);box-shadow:0 0 6px var(--good)}
   .dot.off{background:var(--bad);box-shadow:0 0 6px var(--bad)}
-  .dot.busy{background:var(--accent);box-shadow:0 0 6px var(--accent)}
-  .main{flex:1;display:flex;min-height:0}
-  .left{width:clamp(250px,36vw,340px);flex:none;display:flex;flex-direction:column;border-right:1px solid var(--line2)}
-  .right{flex:1;display:flex;flex-direction:column;min-width:0}
-  .sec{padding:6px 8px;border-bottom:1px solid var(--line)}
-  .lbl{color:var(--dim);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
-  input[type=text]{background:#0b0f12;border:1px solid var(--line2);color:var(--text);padding:4px 6px;width:100%;font:inherit}
-  .btn{background:#162027;color:var(--text);border:1px solid var(--line2);padding:4px 10px;font:inherit;cursor:pointer}
-  .btn:hover{border-color:var(--accent);color:var(--hi)}
-  .btn:disabled{opacity:.35;cursor:default;border-color:var(--line2);color:var(--text)}
-  .btn.go{border-color:var(--accent);color:var(--hi)}
-  .btn.stop.live{border-color:var(--bad);color:#fff;background:rgba(224,68,58,.4)}
-  .btn.sm{padding:1px 6px;font-size:11px}
-  .btn.upd{border-color:#3fa66a;color:#bff3cf;background:rgba(63,166,106,.25)}
-  .row{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
-  .seg{display:inline-flex;border:1px solid var(--line2)}
-  .seg button{background:#0f1418;color:var(--dim);border:none;border-right:1px solid var(--line2);padding:3px 8px;font:inherit;font-size:11px;cursor:pointer}
+  .dot.busy{background:var(--cyan);box-shadow:0 0 8px var(--cyan)}
+  .main{flex:1;display:flex;min-height:0;gap:10px;padding:10px}
+  .left,.right{position:relative;display:flex;flex-direction:column;min-width:0;border:1px solid var(--line);box-shadow:inset 0 1px 0 #5ad8d314;
+    background:radial-gradient(ellipse 70% 50% at 30% 0%,#5ad8d31c 0%,transparent 70%),linear-gradient(180deg,#0a1011d8,#030506e6)}
+  .left::before,.right::before{content:"";position:absolute;z-index:1;left:0;right:0;top:-1px;height:2px;pointer-events:none;filter:drop-shadow(0 0 4px var(--cyan));
+    background:linear-gradient(90deg,transparent 0%,#5ad8d388 14%,#e2fbf9 32%,#5ad8d388 56%,#5ad8d322 86%,transparent)}
+  .right::before{background:linear-gradient(90deg,#5ad8d366,#5ad8d322 45%,transparent 80%)}
+  .left{width:clamp(262px,37vw,350px);flex:none}
+  .right{flex:1}
+  .sec{padding:9px 11px;border-bottom:1px solid var(--line)}
+  .lbl{font:600 12px/1.2 var(--display);letter-spacing:.16em;text-transform:uppercase;color:var(--cyan)}
+  input[type=text]{background:var(--field);border:1px solid #5f7c7955;color:var(--text);padding:7px 9px;width:100%;font:12px var(--data)}
+  input[type=text]::placeholder{color:var(--dim)}
+  input[type=text]:focus{outline:1px solid var(--cyan)}
+  button{font:600 12px/1 var(--display);letter-spacing:.14em;text-transform:uppercase;cursor:pointer}
+  button:focus-visible,.tab:focus-visible{outline:1px solid var(--cyan);outline-offset:1px}
+  .btn{background:var(--panel);color:var(--title);border:1px solid #5ad8d355;padding:8px 11px}
+  .btn:hover{color:var(--hi);border-color:#5ad8d3aa;box-shadow:0 0 12px #5ad8d333}
+  .btn.go{background:linear-gradient(180deg,#3a2a14,#1d150a);color:var(--amber-pale);border-color:#f2b45caa}
+  .btn.go:hover{background:linear-gradient(180deg,#4a3519,#261b0c);box-shadow:0 0 12px #f2b45c33}
+  .btn.stop.live{border-color:var(--bad);color:#ffd8cf;background:linear-gradient(180deg,#4a1d14,#220d09)}
+  .btn.sm{padding:5px 8px;font-size:11px;letter-spacing:.1em}
+  .btn.ic{padding:0;width:20px;height:20px;letter-spacing:0;font:11px/1 var(--data);border-color:#5f7c7940;color:var(--silver);flex:none}
+  .btn.upd{border-color:var(--good);color:var(--good)}
+  .btn:disabled,.btn:disabled:hover{opacity:.38;cursor:default;box-shadow:none}
+  .row{display:flex;gap:6px 8px;align-items:center;flex-wrap:wrap}
+  .row .lbl{color:var(--silver);font-size:11px;letter-spacing:.12em}
+  .opts .row{justify-content:space-between}
+  .seg{display:inline-flex;border:1px solid #5ad8d344;background:var(--panel)}
+  .seg button{background:none;color:var(--silver);border:none;border-right:1px solid #5ad8d333;padding:5px 8px;font-size:11px;letter-spacing:.06em}
   .seg button:last-child{border-right:none}
-  .seg button.on{background:#1f2a31;color:var(--hi)}
+  .seg button.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);box-shadow:inset 0 0 10px #5ad8d333,inset 0 -2px 0 var(--cyan)}
   .seg button:hover{color:var(--hi)}
-  .seg.chars[hidden]{display:none} .seg.chars button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .seg button:disabled{opacity:.38;cursor:default}
+  .seg.chars button{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .findwrap{position:relative}
-  .picks{position:absolute;left:0;right:0;top:100%;z-index:20;max-height:260px;overflow:auto;margin-top:2px;border:1px solid var(--line);background:#0d1215;box-shadow:0 6px 18px rgba(0,0,0,.55)}
-  .picks[hidden]{display:none}
-  .picks::-webkit-scrollbar{width:8px} .picks::-webkit-scrollbar-track{background:#0d1215} .picks::-webkit-scrollbar-thumb{background:#2a343b;border-radius:4px}
-  .pick{display:flex;justify-content:space-between;gap:8px;padding:2px 6px;cursor:pointer;border-bottom:1px solid rgba(29,37,43,.7)}
-  .pick:hover{background:rgba(217,164,65,.14);color:var(--hi)}
-  .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap}
-  .queue{flex:1;overflow:auto;padding:4px 8px}
-  .prog{display:flex;align-items:center;gap:6px;padding:1px 0 5px 20px;font-size:11px;color:var(--dim);border-bottom:1px solid rgba(29,37,43,.7)}
-  .prog .bar{position:relative;flex:0 0 38%;height:6px;background:#161d22;border-radius:3px;overflow:hidden}
-  .prog .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--accent);border-radius:3px}
-  .prog .bar i.pend{background:rgba(217,164,65,.35)}
+  .picks{position:absolute;left:0;right:0;top:100%;z-index:20;max-height:260px;overflow:auto;margin-top:2px;border:1px solid #5ad8d366;background:#060a0b;box-shadow:0 10px 30px #000d}
+  .pick{display:flex;justify-content:space-between;gap:8px;padding:4px 8px;cursor:pointer;border-bottom:1px solid var(--line)}
+  .pick:hover{background:#5ad8d318;color:var(--hi)}
+  .pick i{color:var(--dim);font-style:normal;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .queue{flex:1;overflow:auto;padding:4px 11px;min-height:46px}
+  .prog{display:flex;align-items:center;gap:8px;padding:0 0 6px 22px;font-size:11px;color:var(--dim);border-bottom:1px solid var(--line)}
+  .bar{position:relative;flex:0 0 36%;height:4px;background:#5f7c7930}
+  .bar i{position:absolute;left:0;top:0;bottom:0;background:var(--cyan);box-shadow:0 0 6px #5ad8d388}
+  .bar i.pend{background:#5ad8d34a;box-shadow:none}
   .prog span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .q{display:flex;align-items:center;gap:4px;padding:3px 0;border-bottom:1px solid rgba(29,37,43,.7)}
-  .q .n{width:16px;color:var(--dim);text-align:right}
+  .q{display:flex;align-items:center;gap:3px;padding:5px 0 4px}
+  .q .n{width:18px;flex:none;color:var(--dim)}
   .q .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .q.cur .nm{color:var(--accent)}
-  .q.cur .n::before{content:"\25B6";color:var(--accent)}
+  .q.cur .nm{color:var(--hi)}
+  .q.cur .n::before{content:"\25B8";color:var(--cyan)}
   .q.cur .n span{display:none}
-  .q .qty{width:34px;text-align:center;font-variant-numeric:tabular-nums;color:var(--hi)}
+  .q .qty{min-width:24px;text-align:center;font-variant-numeric:tabular-nums;color:var(--amber-pale)}
   .q.bad .nm{color:var(--bad);text-decoration:underline dotted}
   .empty{color:var(--dim);padding:8px 0}
-  .acts{padding:8px;border-top:1px solid var(--line2);display:flex;flex-direction:column;gap:6px;background:#0c1114}
-  .tabs{display:flex;gap:1px;padding:4px 6px 0;border-bottom:1px solid var(--line2);background:#0c1013}
-  .tab{padding:4px 12px;border:1px solid var(--line);border-bottom:none;background:#10161a;color:var(--dim);cursor:pointer;font-size:11px;user-select:none}
-  .tab:hover{color:var(--text)}
-  .tab.on{background:#1a232a;color:var(--hi);border-color:var(--line2);box-shadow:inset 0 2px 0 var(--accent)}
-  .tab .c{color:var(--dim);margin-left:5px;font-size:10px}
-  .pane{flex:1;overflow-y:auto;overflow-x:hidden;padding:8px 10px}
-  /* facilities: fixed columns that shrink with the window, one line per facility */
-  table.fac{table-layout:fixed}
-  table.fac td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  table.fac td:last-child{text-overflow:clip;padding-right:2px}
-  table.fac .c-state{width:58px} table.fac .c-left{width:52px} table.fac .c-btn{width:88px}
-  table.fac .c-fac{width:34%}
-  .btn .short{display:none}
-  @media (max-width:860px){
-    table.fac .c-btn{width:54px} table.fac .c-fac{width:30%}
-    .btn .long{display:none} .btn .short{display:inline}
-    .pane{padding:6px}
-  }
+  .acts{padding:10px 11px;border-top:1px solid #5ad8d333;display:flex;flex-direction:column;gap:7px;background:#03050699}
+  .tabs{display:flex;gap:6px;padding:10px 10px 8px;border-bottom:1px solid #5ad8d333}
+  .tab{padding:8px 11px;border:1px solid #5ad8d344;background:radial-gradient(ellipse 140% 170% at 30% 0%,#5ad8d31c,transparent 72%),var(--panel);color:var(--silver);
+    white-space:nowrap;letter-spacing:.14em;clip-path:var(--cut)}
+  .tab:hover{color:var(--title);border-color:#5ad8d3cc}
+  .tab.on{background:linear-gradient(180deg,#0f2020,#091212);color:var(--hi);border-color:#5ad8d3aa;box-shadow:0 0 14px #5ad8d333 inset}
+  .tab .c{font:11px/1 var(--data);letter-spacing:0;color:#f2b45c99;margin-left:6px}
+  .tab .c:empty{display:none}
+  .tab.on .c{color:var(--amber)}
+  .pane{flex:1;overflow-y:auto;overflow-x:hidden;padding:10px 12px}
   table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
-  th{text-align:left;color:var(--dim);font-weight:400;font-size:11px;padding:3px 6px;border-bottom:1px solid var(--line2)}
-  td{padding:3px 6px;border-bottom:1px solid rgba(29,37,43,.7);vertical-align:top}
+  th{text-align:left;font:600 11px var(--display);letter-spacing:.18em;text-transform:uppercase;color:var(--dim);padding:4px 6px;border-bottom:1px solid #5f7c7955}
+  td{padding:6px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:hover td{background:#5ad8d30a}
   td.r,th.r{text-align:right}
-  .ore{color:var(--hi);font-weight:600}
+  table.fac{table-layout:fixed}
+  table.fac td{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
+  table.fac td:last-child{text-overflow:clip;padding-right:2px}
+  table.fac .c-state{width:88px} table.fac .c-left{width:58px} table.fac .c-btn{width:112px} table.fac .c-fac{width:30%}
+  .btn .short{display:none}
+  .ore{color:var(--hi)} td.r.ore{color:var(--amber-pale)}
   .alts{color:var(--dim);font-size:11px}
-  .note{color:var(--dim);margin:6px 0}
-  .ok{color:var(--good)} .bad{color:var(--bad)} .warn{color:var(--warn)} .acc{color:var(--accent)}
-  .item{margin-bottom:10px}
-  .item h4{margin:0 0 3px;color:var(--hi);font-weight:600;font-size:12px}
-  .step{color:var(--text);white-space:nowrap}
-  .step .k{display:inline-block;width:52px;color:var(--dim)}
-  .step .f{color:var(--dim)}
-  .log{font:11px/1.35 Consolas,monospace;white-space:pre-wrap;color:#aeb9c0}
-  .log .done{color:var(--good)} .log .stuck{color:var(--bad)} .log .q{color:var(--accent);border:none;display:inline}
-  .msg{color:var(--dim);min-height:15px;font-size:11px}
-  .msg.bad{color:var(--bad)} .msg.good{color:var(--good)} .msg.warn{color:var(--warn)}
-  tr.parked td{color:var(--dim);font-style:italic}
-  .state-running{color:var(--accent)} .state-ready{color:var(--good)}
+  .note{color:var(--silver);margin:4px 0 8px}
+  .note b{color:var(--title)}
+  .ok{color:var(--good)} .bad{color:var(--bad)} .warn{color:var(--warn)} .acc{color:var(--cyan)}
+  .covers .acc{color:var(--amber-pale)}
+  /* the plan: a checklist per queue item */
+  .item{margin:0 0 16px}
+  .item h4{display:flex;align-items:baseline;gap:9px;margin:0 0 5px;font:600 15px/1.2 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--title)}
+  .item h4 .no{color:var(--dim)} .item h4 .x{color:var(--amber)}
+  .item h4 .cnt{margin-left:auto;font:12px var(--data);letter-spacing:0;text-transform:none;color:var(--amber);white-space:nowrap}
+  .item.fin h4 .cnt{color:var(--good)}
+  .item>.bar{height:2px;margin-bottom:4px}
+  .item.fin>.bar i{background:var(--good);box-shadow:none}
+  .step{display:flex;align-items:center;gap:9px;padding:4px 4px;border-bottom:1px solid var(--line)}
+  .step .box{width:14px;height:14px;flex:none;border:1px solid #5f7c79;background:var(--field);display:grid;place-items:center;font:700 11px/1 var(--data);color:#04110f}
+  .step.done .box{background:var(--good);border-color:var(--good)}
+  .step.running .box{border-color:var(--cyan);box-shadow:0 0 7px #5ad8d388}
+  .step.running .box::before{content:"";width:6px;height:6px;background:var(--cyan)}
+  .step.short .box{border-color:var(--bad);color:var(--bad)}
+  .step .k{width:54px;flex:none;font:600 11px/1 var(--display);letter-spacing:.12em;text-transform:uppercase;color:var(--dim)}
+  .step .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .step .f{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim);font-size:11px}
+  .step .st{margin-left:auto;white-space:nowrap;color:var(--silver);font-variant-numeric:tabular-nums}
+  .step.done{color:var(--dim)} .step.done .st{color:var(--good)}
+  .step.running{color:var(--hi);background:#5ad8d30d} .step.running .st{color:var(--cyan)}
+  .step.short{color:var(--bad);align-items:flex-start} .step.short .nm{white-space:normal} .step.short .alts{display:block}
+  .step.short .st{color:var(--bad)}
+  .sub{margin:9px 0 2px;font:600 11px/1.2 var(--display);letter-spacing:.18em;text-transform:uppercase;color:var(--cyan)}
+  .log{font:12px/1.5 var(--term);white-space:pre-wrap;overflow-wrap:anywhere;color:var(--silver)}
+  .log .done{color:var(--good)} .log .stuck{color:var(--bad)} .log .hd{color:var(--amber)}
+  .msg{color:var(--silver);min-height:17px;font-size:11px}
+  .msg.bad{color:var(--bad)} .msg.good{color:var(--good)} .msg.warn{color:var(--warn)} .msg.acc{color:var(--cyan)}
+  tr.parked td{color:var(--dim)}
+  .state-running{color:var(--cyan)} .state-ready{color:var(--good)} .state-idle{color:var(--dim)}
+  @media (max-width:1040px){ table.fac .c-btn{width:62px} .btn .long{display:none} .btn .short{display:inline} }
+  @media (max-width:860px){
+    table.fac .c-fac{width:28%}
+    .main{gap:8px;padding:8px} .pane{padding:8px}
+    .tabs{gap:4px;padding:8px 8px 7px} .tab{padding:7px 7px;letter-spacing:.05em}
+  }
+  @media (max-height:560px){ .left{overflow-y:auto} .queue{flex:none;overflow:visible} .eyebrow{display:none} }
+  @media (max-width:700px){ .step .f,.step .k{display:none} .tab{padding:7px 5px;letter-spacing:0;font-size:11px} .hold{display:none} }
 </style>
 </head>
 <body>
 <div class="win">
   <div class="title">
-    <span class="dot off" id="dot"></span><b>CRAFT//GHOST</b>
-    <span class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this app works for"></span>
-    <span class="stat" id="conn">starting…</span>
+    <svg class="ring" viewBox="0 0 330 330" fill="none" aria-hidden="true"><circle cx="165" cy="165" r="150" stroke="#5ad8d3" stroke-opacity=".55" stroke-width="10" stroke-dasharray="64 14"/>
+      <circle cx="165" cy="165" r="138" stroke="#f2b45c" stroke-opacity=".3"/><circle cx="165" cy="165" r="112" stroke="#5ad8d3" stroke-opacity=".35" stroke-width="1.5"/>
+      <circle cx="165" cy="165" r="104" stroke="#e0401a" stroke-opacity=".3" stroke-width="6" stroke-dasharray="2 10"/><g stroke="#f2b45c" stroke-opacity=".28" stroke-width="2"><line x1="165" y1="58" x2="165" y2="15" transform="rotate(0 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(45 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(90 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(135 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(180 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(225 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(270 165 165)"/><line x1="165" y1="58" x2="165" y2="15" transform="rotate(315 165 165)"/></g>
+      <circle cx="165" cy="165" r="46" stroke="#ff7024" stroke-opacity=".5" stroke-width="2"/><circle cx="165" cy="165" r="14" fill="#ff7024" fill-opacity=".55"/></svg>
+    <div class="brand"><div class="eyebrow">EVE Frontier</div><h1>&gt;_CRAFT//GHOST<span class="caret" aria-hidden="true"></span></h1>
+      <div class="link"><span class="dot off" id="dot"></span><span class="stat" id="conn">starting…</span></div></div>
     <span class="sp"></span>
-    <span class="stat">hold <em id="hold">–</em></span>
+    <span class="seg chars" id="chars" hidden title="Several game clients are running: pick which one this app works for"></span>
+    <span class="hold">Hold free<em id="hold">–</em></span>
     <button class="btn sm upd" id="updb" hidden title="A newer version is on GitHub: download it, check it and restart into it">Update</button>
     <button class="btn sm" id="pairb" hidden>Pair with game</button>
   </div>
   <div class="main">
     <div class="left">
       <div class="sec">
-        <div class="lbl" style="margin-bottom:3px">Add to queue · click an item</div>
+        <div class="lbl" style="margin-bottom:6px">Add to queue</div>
         <div class="findwrap">
         <input type="text" id="find" placeholder="Find what to build: Thruster, Lens Rack, Anchor…" autocomplete="off">
         <div class="picks" id="picks" hidden></div>
         </div>
       </div>
       <div class="sec row" style="justify-content:space-between">
-        <span class="lbl">Queue · built top to bottom</span>
+        <span class="lbl" title="Built top to bottom">Queue</span>
         <button class="btn sm" id="qclear">Clear</button>
       </div>
       <div class="queue" id="queue"></div>
-      <div class="acts">
-        <div class="row">
-          <button class="btn go" id="planb" title="Plan the whole queue and list the ore to mine (starts nothing)">Plan + shopping list</button>
+      <div class="acts opts">
+        <div class="row" style="justify-content:flex-start">
+          <button class="btn" id="planb" title="Plan the whole queue and list the ore to mine (starts nothing)">Plan</button>
           <button class="btn go" id="buildb" title="Build the queue, top to bottom">Build queue</button>
           <button class="btn stop" id="stopb" disabled>Stop</button>
         </div>
@@ -155,10 +215,10 @@
     </div>
     <div class="right">
       <div class="tabs" id="tabs">
-        <div class="tab on" data-t="shop">Shopping list<span class="c" id="c-shop"></span></div>
-        <div class="tab" data-t="plan">Plan</div>
-        <div class="tab" data-t="fac">Facilities<span class="c" id="c-fac"></span></div>
-        <div class="tab" data-t="log">Log</div>
+        <button class="tab on" data-t="shop">Shopping<span class="c" id="c-shop"></span></button>
+        <button class="tab" data-t="plan">Plan<span class="c" id="c-plan"></span></button>
+        <button class="tab" data-t="fac">Facilities<span class="c" id="c-fac"></span></button>
+        <button class="tab" data-t="log">Log</button>
       </div>
       <div class="pane" id="pane"></div>
     </div>
@@ -175,6 +235,7 @@ async function act(body){
   try{ return await (await fetch('/act', {method:'POST', body:JSON.stringify(body)})).json(); }
   catch(e){ return {code:'offline', message:'app not reachable'}; }
 }
+const put = (el, html) => { if (el._html !== html) { el._html = html; el.innerHTML = html; } };   // redraw only what changed: a click is never lost under it
 function msg(t, cls=''){ const m = $('msg'); m.textContent = t || ''; m.className = 'msg ' + cls; }
 
 // ---------- picker ----------
@@ -219,13 +280,13 @@ let lastProg = '';
 function drawQ(){
   const known = new Set(targets.map(t => t.name));
   const cur = S && S.running === 'build' ? S.item : null;
-  $('queue').innerHTML = queue.length ? queue.map((q, i) => `
+  put($('queue'), queue.length ? queue.map((q, i) => `
     <div class="q ${i === cur ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
       <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
-      <button class="btn sm" data-a="dn" title="One fewer">−</button><span class="qty">${q.qty}</span><button class="btn sm" data-a="up" title="One more">+</button>
-      <button class="btn sm" data-a="mu" title="Move up">▲</button><button class="btn sm" data-a="md" title="Move down">▼</button>
-      <button class="btn sm" data-a="rm" title="Remove">✕</button></div>${progHTML(i)}`).join('')
-    : '<div class="empty">Empty. Pick something above to build.</div>';
+      <button class="btn ic" data-a="dn" title="One fewer">−</button><span class="qty">${q.qty}</span><button class="btn ic" data-a="up" title="One more">+</button>
+      <button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
+      <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${progHTML(i)}`).join('')
+    : '<div class="empty">Empty. Pick something above to build.</div>');
 }
 $('queue').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
@@ -258,31 +319,40 @@ $('pane').onclick = async e => { const b = e.target.closest('button[data-park]')
 function drawTabs(){
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.t === tab));
   const p = $('pane'); if (!S) return;
-  if (tab === 'shop') p.innerHTML = shopHTML();
-  if (tab === 'plan') p.innerHTML = planHTML();
-  if (tab === 'fac') p.innerHTML = facHTML();
+  if (tab === 'shop') put(p, shopHTML());
+  if (tab === 'plan') put(p, planHTML());
+  if (tab === 'fac') put(p, facHTML());
   if (tab === 'log'){ const atEnd = p.scrollTop + p.clientHeight >= p.scrollHeight - 30;
-    p.innerHTML = `<div class="log">${S.log.map(l => { const c = /DONE/.test(l) ? 'done' : /STUCK|failed|refused/.test(l) ? 'stuck' : /=====/.test(l) ? 'q' : '';
-      return `<span class="${c}">${esc(l)}</span>`; }).join('\n') || '<span class="empty">nothing yet</span>'}</div>`;
+    put(p, `<div class="log">${S.log.map(l => { const c = /DONE/.test(l) ? 'done' : /STUCK|failed|refused/.test(l) ? 'stuck' : /=====/.test(l) ? 'hd' : '';
+      return `<span class="${c}">${esc(l)}</span>`; }).join('\n') || '<span class="empty">nothing yet</span>'}</div>`);
     if (atEnd) p.scrollTop = p.scrollHeight; }
 }
 function shopHTML(){
   const sh = S.shopping;
-  if (!sh) return `<div class="note">Press <b>Plan + shopping list</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
+  if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
   if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: you carry enough for the whole queue.</div>`;
   let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
   for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
-    <td>${esc(o.rocks)}</td><td>${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
+    <td>${esc(o.rocks)}</td><td class="covers">${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
     ${o.alts.length ? `<div class="alts">or instead: ${o.alts.map(a => esc(a.ore) + ' ~' + fmt(a.units)).join(', ')}</div>` : ''}</td></tr>`;
   for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
   return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>`;
 }
 function planHTML(){
-  if (!S.plan) return `<div class="note">No plan yet: press <b>Plan + shopping list</b>.</div>`;
-  return S.plan.items.map((it, i) => `<div class="item"><h4>${i+1}. ${it.qty} × ${esc(it.name)}</h4>
-    ${it.steps.map(s => `<div class="step">${'&nbsp;&nbsp;'.repeat(s.depth*2)}<span class="k">${esc(s.kind)}</span>${esc(s.name)} ×${fmt(s.runs)} <span class="f">[${esc(s.facs.join(' / '))}]</span></div>`).join('')}
-    ${(it.have || []).map(h => `<div class="step"><span class="k">have</span>${esc(h.name)} ${fmt(h.use, 1)} <span class="f">[${fmt(h.hold, 1)} in the hold${h.use > h.hold + 1e-6 ? ', the rest from jobs' : ''}]</span></div>`).join('')}
-    ${it.missing.length ? it.missing.map(m => `<div class="bad">short: ${esc(m.what)} ${fmt(m.short, 1)} <span class="alts">(${esc(m.hint)})</span></div>`).join('') : '<div class="ok">nothing missing</div>'}</div>`).join('');
+  if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
+  return S.plan.items.map((it, i) => {
+    const n = it.steps.filter(s => s.state === 'done').length, all = it.steps.length, fin = all && n === all;
+    return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.qty} ×</span> ${esc(it.name)}</span>
+      <span class="cnt">${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
+    ${it.steps.map(stepHTML).join('')}
+    ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
+    ${(it.have || []).length ? `<div class="sub">From the hold when planned</div>` + it.have.map(h => `<div class="step"><span class="nm">${esc(h.name)}</span><span class="f"></span><span class="st">${fmt(h.use, 1)} of ${fmt(h.hold, 1)}${h.use > h.hold + 1e-6 ? ' + jobs' : ''}</span></div>`).join('') : ''}</div>`; }).join('');
+}
+function stepHTML(s){
+  const st = s.state === 'done' ? (s.done ? `${fmt(s.done)} done` : 'covered') :
+    s.state === 'running' ? `${s.done || s.running < s.total ? `${fmt(s.done)} / ${fmt(s.total)} · ` : ''}${fmt(s.running)} running` : s.done ? `${fmt(s.done)} / ${fmt(s.total)}` : `×${fmt(s.total)}`;
+  const tip = {done: s.done ? 'Finished and collected' : 'Not needed any more: the hold covers it', running: 'In a facility now', todo: 'Not started'}[s.state];
+  return `<div class="step ${s.state}" title="${tip}"><span class="box">${s.state === 'done' ? '✓' : ''}</span><span class="k">${esc(s.kind)}</span><span class="nm">${esc(s.name)}</span><span class="f">${esc(s.facs.join(' / '))}</span><span class="st">${st}</span></div>`;
 }
 function leftText(j){
   if (j.state === 'ready' || !(j.ends || j.left)) return '';
@@ -336,17 +406,17 @@ async function poll(){
   const run = S.running;
   if (prevRun && !run) msg(S.last ? S.last.text : '', S.last ? S.last.cls : '');   // a task ended: say how, not "building…"
   prevRun = run;
-  if (run === 'build') msg(S.waiting ? 'waiting for materials: mine or loot what the Shopping list shows' : 'building…', S.waiting ? 'warn' : 'good');
+  if (run === 'build') msg(S.waiting ? 'waiting for materials: mine or loot what the Shopping tab shows' : 'building…', S.waiting ? 'warn' : 'good');
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
-  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}: see Shopping list</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}: see Shopping</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
   $('pairb').hidden = !(unpaired || S.pairing.need);
   $('pairb').textContent = unpaired ? 'Pair with game' : 'Pair again (new permission)'; if (S.pairing.running) $('conn').textContent = S.pairing.status;
-  if (S.version) document.querySelector('.title b').title = 'CRAFT//GHOST v' + S.version;
+  if (S.version) document.querySelector('.title h1').title = 'CRAFT//GHOST v' + S.version;
   drawChars(run);
   if (!updBusy){ $('updb').hidden = !S.update; $('updb').textContent = 'Update to ' + S.update; $('updb').disabled = !!run;
     $('updb').title = run ? 'Stop the ' + run + ' first' : 'A newer version is on GitHub: download it, check it and restart into it'; }
-  $('hold').textContent = S.cargo ? fmt(S.cargo.free) + ' / ' + fmt(S.cargo.capacity) + ' m³ free' : '–';
+  $('hold').textContent = S.cargo ? fmt(S.cargo.free) + ' / ' + fmt(S.cargo.capacity) + ' m³' : '–';
   $('stopb').disabled = !run; $('stopb').classList.toggle('live', !!run);
   $('planb').disabled = $('buildb').disabled = !!run;
   document.querySelectorAll('#scoop button').forEach(b => b.disabled = !!run);
@@ -355,10 +425,13 @@ async function poll(){
   document.querySelectorAll('#mins button').forEach(b => b.classList.toggle('on', +b.dataset.v === +S.minutes));
   if (Date.now() - qDirty > 3000) queue = S.queue;
   $('c-shop').textContent = S.shopping ? (S.shopping.ores.length + S.shopping.cant.length || '✓') : '';
+  const steps = S.plan ? S.plan.items.flatMap(i => i.steps) : [];
+  $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length : '';
   $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
   if (!targets.length && S.loaded) loadTargets();
   drawQ(); drawTabs();
 }
+addEventListener('blur', () => document.body.classList.add('away')); addEventListener('focus', () => document.body.classList.remove('away'));   // nothing moves while you fly
 drawPicks(); poll(); setInterval(poll, 2000);
 </script>
 </body>

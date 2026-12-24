@@ -7,7 +7,8 @@ It works through **Ghost Protocol**, CCP's official API for outside programs, wh
 ## What it does
 
 - **Queue:** search for what to build and click to add it. Set how many with − / +, and reorder with ▲ / ▼. The queue is built top to bottom. If one item gets stuck, the queue stops there and says why.
-- **Plan + shopping list:** shows every step for the whole queue and lists the ore to mine, **after what you already carry**. Earlier items in the queue use things up first. One unit of ore gives all its materials at once, so it picks the fewest ores that cover every shortfall. It prefers rocks you can see over ores that only come in pockets (Noble, Clinker…), and says which rocks hold each ore and roughly how many m³ that is, with alternatives.
+- **Plan:** shows every step for the whole queue and, in the Shopping tab, lists the ore to mine, **after what you already carry**. Earlier items in the queue use things up first. One unit of ore gives all its materials at once, so it picks the fewest ores that cover every shortfall. It prefers rocks you can see over ores that only come in pockets (Noble, Clinker…), and says which rocks hold each ore and roughly how many m³ that is, with alternatives.
+- **Checklist:** while the queue is built, the Plan tab checks off each step. A step is done when the newest plan against your real hold needs no more of it and none of its jobs are running, so things you loot or already had count too.
 - **Build queue:** starts every step that can run on an idle facility, deepest first (refining before printing), and collects finished jobs. Every stack rolls its own stats, parts included (two Thruster Chamber stacks can give different Thrust), and the game blends every stack it's given in proportion to size. So before each job it asks the game to preview the stacks you hold for every input (each one that covers the job alone, or when none can, the best ones topped up with the biggest) and uses whichever gives the **best stats**. Each stat is weighed the right way round (the game marks a change better or worse). The log says what it picked and by how much.
 - **Hold full:** when a finished job won't fit, it can drop leftover minerals nothing in the plan needs (Olivine, Pyroxene…) into **one** can, or with **Keep all** it waits for room.
 - **Scoop 2.5 / 5 / 10 km:** picks up every loose pile in range, nearest first: ore your lasers knocked loose, salvage, and cut debris pieces. It flies closer to anything out of take range. Rocks, rifts, jet cans and wrecks are left alone, so your own leftover cans stay put. It ends when nothing is left, the hold is full, or you press **Stop**.
@@ -23,6 +24,8 @@ It's light on the game: one cargo read and one industry read every 30 seconds, w
 3. Press **Pair with game** and click **Allow** in the game. It asks to read your ship and cargo (`observe`), run industry jobs (`industry`), take piles and jettison leftovers (`cargo`), and fly to piles (`nav`).
 
 Your queue and settings are kept in `%LOCALAPPDATA%\GhostCraft`.
+
+The window loads its typefaces from Google Fonts. Offline, it uses fonts already on your PC.
 
 ## Several game clients
 

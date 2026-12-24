@@ -444,7 +444,7 @@ def run(kind, fn):
 
 def do_plan():
     if not ensure_loaded(): raise RuntimeError(view["error"])
-    P = E.plan_queue(queue_rids())
+    P = E.plan_queue(queue_rids()); E.progs = {}
     work["plan"], work["shopping"] = P, P["shopping"]
     log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
 
@@ -454,6 +454,8 @@ def do_build():
     if E.all_offline(): raise RuntimeError(POWER_OFF)
     q = queue_rids()
     if not q: log("the queue is empty"); return {"text": "the queue is empty", "cls": "bad"}
+    P = E.plan_queue(q)        # the Plan tab's checklist for this build, against the hold as it is now
+    E.progs = {}; work["plan"], work["shopping"] = P, P["shopping"]
     done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n))
     if E.last_shopping: work["shopping"] = E.last_shopping
     if done:   # take finished items off the queue
@@ -482,6 +484,18 @@ def idle_poll():
             except Exception as e:
                 view["error"] = str(e); view["t"] = time.time()
         time.sleep(2)
+
+
+def plan_view():
+    """The plan with each step's progress: the Plan tab checks steps off while the queue is built."""
+    P = work["plan"]
+    if not P: return None
+    items = []
+    for n, it in enumerate(P["items"]):
+        pr = E.progs.get(n) or {}
+        items.append(dict(it, steps=E.steps_view(it["steps"], n), started=bool(pr), finished=bool(pr.get("finished")),
+                          missing=it["missing"] if pr.get("missing") is None else pr["missing"]))
+    return {"t": P["t"], "items": items}
 
 
 def jobs_view():
@@ -515,7 +529,7 @@ class H(BaseHTTPRequestHandler):
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
                 "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"],
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
-                "plan": work["plan"], "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
+                "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),
                 "clients": clients(), "client": client["pid"], "system": view["system"], "warn": view["warn"]}))
         if path == "/targets":
@@ -551,7 +565,8 @@ class H(BaseHTTPRequestHandler):
             for x in (req.get("queue") or [])[:50]:
                 n = str(x.get("name") or "").strip()
                 if n: q.append({"name": n, "qty": max(1, min(9999, int(x.get("qty") or 1)))})
-            settings["queue"] = q; save_settings(); work["plan"] = None
+            settings["queue"] = q; save_settings()
+            if work["running"] != "build": work["plan"] = None     # a running build keeps its checklist
             r = {"queue": q}
         elif cmd == "options":
             if "keep" in req: settings["keep"] = bool(req["keep"])
