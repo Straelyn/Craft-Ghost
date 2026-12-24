@@ -12,7 +12,7 @@ Every round of a build:
   4. stop when the target is in cargo, or when nothing can move and ore is missing (it says which)
 When a collect is refused for room, leftovers nobody in the plan needs (Olivine, Pyroxene...) go into ONE can.
 """
-import json, math, re, time, threading
+import copy, json, math, re, time, threading
 
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
 JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
@@ -26,6 +26,18 @@ ROCKS = {"Bloom": "Ingot", "Brimstone": "Murk", "Pyroxenite": "Spar, Rind", "Fie
          "Bitumen": "Pitch, Tinder", "Peridotite": "Marrow", "Greenstone": "Mire, Scale", "Basalt": "Glaze",
          "Inkstone": "Bone, Char, Ember, Grist, Soot",
          "Noble": POCKET, "Clinker": POCKET, "Hoarfrost": POCKET, "Floe": POCKET}
+
+# Outputs whose amount depends on the rock the ore came from, and can be nothing (game data, recipeoutputyield*).
+VARIES = {"Brimstone": ("Chromite-spinel", "Copper"), "Bloom": ("Schreibersite", "Tetrataenite"), "Noble": ("Platinoids",),
+          "Clinker": ("Schreibersite", "Tetrataenite"), "Greenstone": ("Salts",), "Pyroxenite": ("Silica",),
+          "Inkstone": ("Chromite-spinel",), "Ochre": ("Chromite-spinel",), "Peridotite": ("Chromite-spinel",)}
+# Crude Matter splits one amount between its three outputs, by the rift it came from. Typical share of the listed amount,
+# for ore not in the hold yet (what is in the hold gets the game's own preview). Brine is a trace: 1-3 kg per run.
+CRUDE = "Crude Matter"
+CRUDE_SHARE = {"C-Fuel": 0.73, "C-Salt": 0.2, "Brine": 0.00008}
+# What the rift must be like for its salt/brine to carry a trait (non-locality 0.44 is reached at about age 30; estimate).
+RIFT_FOR = {"Entanglement": "rift age about 30 or more", "Nonlocal Coherence": "rift age about 30 or more and texture 50+",
+            "Mirror Inertia": "rift texture under 50"}
 
 
 class Stopped(Exception):
@@ -78,6 +90,10 @@ class Engine:
         self._nocover = {}    # recipe -> what its inputs held when the game said they cover not even one run
         self._seen = {}       # (recipe, input, stack id) -> preview stats of that stack alone
         self._elig = {}       # (recipe, input name) -> {"seen": stack ids of its materials, "ok": the ones the recipe lists}
+        self._ore = {}        # (refine recipe, ore stack ids) -> what the game says one run of them gives (ore_out)
+        self._job_lost = {}   # facility -> (recipe, {material: traits it comes out without}) for refines started here
+        self._pend_lost = []  # the same for the jobs running now: [(material, amount, traits missing)]
+        self.want_ore = {}    # refine recipe -> ore stack ids the last plan chose, in order
         self.items = []
         self.progs = {}       # queue index -> live progress of that item's steps (see new_prog), for the Plan tab
         self.prog = self.new_prog()
@@ -195,7 +211,7 @@ class Engine:
             have[i["type_name"]] = have.get(i["type_name"], 0) + i["quantity"]
             qs.setdefault(i["type_name"], []).append(i["quantity"])
         self.last_have = have          # the queue's progress bars read this (no extra calls)
-        self.items = items
+        self.items = [dict(i) for i in items]      # our own copy: a started job's inputs are taken off it (book)
         # what a job can actually use: only the biggest STACK_CAP stacks of a type count, so 78 small Girder
         # stacks plan as short and more gets printed, instead of every start being refused
         have = {n: (sum(sorted(q, reverse=True)[:STACK_CAP]) if len(q) > STACK_CAP else have[n]) for n, q in qs.items()}
@@ -261,86 +277,174 @@ class Engine:
             return res
         return res
 
+    # ---------- what a refine really gives ----------
+    def ore_out(self, rid, ids):
+        """{material: (amount per run, traits it lacks)} for refining these ore stacks, from the game's own preview: the
+        rock decides both (Brimstone can hold no Copper; young-rift Crude Matter gives C-Salt without Entanglement).
+        None when the game gives no preview. Asked once per set of stacks, again only if one of them grew."""
+        key = (rid, frozenset(ids)); q = {i["item_id"]: i["quantity"] for i in self.items if i["item_id"] in key[1]}
+        c = self._ore.get(key)
+        if c and all(q.get(k, 0) <= v + 1e-6 for k, v in c["q"].items()) and (c["out"] is not None or time.time() - c["t"] < 300):
+            return c["out"]
+        mods = [m for ft in self.REC[rid]["facs"] for m in self.FAC.get(ft, [])]
+        out = None
+        for mod in sorted(mods, key=lambda m: m in self.OFF):
+            self.check()
+            pv = self.call("preview_recipe", module_id=mod, recipe_id=rid, runs=1, item_ids=[str(i) for i in ids])
+            if isinstance(pv, dict) and pv.get("outputs"):
+                out = {o["type_name"]: (o.get("quantity") or 0, frozenset(c["name"] for c in o.get("changes") or []
+                                        if c.get("kind") == "trait" and c.get("change") == "lost")) for o in pv["outputs"]}
+                break
+            if "OutOfRange" not in json.dumps(pv): break      # only "too far from this facility" is worth another one
+        self._ore[key] = {"q": q, "out": out, "t": time.time()}
+        return out
+
+    def ore_batches(self, rid, lots):
+        """The ore a refine can use now, split so each part's output is known: [{ids, runs, out}]. Stacks big enough for
+        a run on their own are kept apart (mixing in a poor stack drags the result down), the rest go together."""
+        inp = self.REC[rid]["inputs_per_run"][0]; per = inp["per_run"]
+        listed = {o["name"]: (o["per_run"], frozenset()) for o in self.REC[rid]["outputs_per_run"]}
+        ls = sorted((l for l in lots.get(inp["name"], []) if l["q"] > 1e-6), key=lambda l: -l["q"])
+        own = [l for l in ls if l["q"] >= per - 1e-9][:self.MAX_ORE_STACKS]
+        rest = [l for l in ls if l not in own]
+        out = []
+        for grp in [[l] for l in own] + ([rest] if rest else []):
+            runs = int((sum(l["q"] for l in grp) + 1e-9) // per)
+            if runs < 1: continue
+            ids = [l["id"] for l in grp if l["id"] is not None]
+            out.append({"lots": grp, "ids": ids, "runs": runs, "out": (self.ore_out(rid, ids) if ids else None) or listed})
+        return out
+
+    MAX_ORE_STACKS = 6     # per ore: previewed on their own, the smaller ones as one mix
+
     # ---------- planner ----------
+    def make_lots(self, have, pending):
+        """{type: [lot]}, a lot being one stack in the hold (id) or something a job will make (lost = traits it lacks)."""
+        by, lots = {}, {}
+        for i in self.items: by.setdefault(i["type_name"], []).append(i)
+        for n, left in have.items():
+            for i in sorted(by.get(n, []), key=lambda i: -i["quantity"])[:STACK_CAP]:
+                q = min(i["quantity"], left)
+                if q <= 1e-9: break
+                lots.setdefault(n, []).append({"q": q, "id": i["item_id"], "lost": frozenset(), "new": False}); left -= q
+            if left > 1e-6: lots.setdefault(n, []).append({"q": left, "id": None, "lost": frozenset(), "new": False})
+        for n, left in pending.items():
+            for t, q, lost in self._pend_lost + [(n, left, frozenset())]:
+                q = min(q, left)
+                if t == n and q > 1e-9: lots.setdefault(n, []).append({"q": q, "id": None, "lost": lost, "new": False}); left -= q
+        return lots
+
     def plan(self, have, pending, t_rid, qty, avail=None):
         """Walk target -> inputs against cargo+pending (or an avail carried over from earlier queue items).
-        Returns steps [(depth, rid, runs)], missing [(what, short, hint, ref)] and what is left over (avail)."""
+        Returns steps [(depth, rid, runs)], missing [(what, short, hint, ref)] and what is left over (avail, as lots).
+        Every stack is followed on its own, because two stacks of one material can carry different traits."""
         REC, MAKES = self.REC, self.MAKES
-        if avail is None:
-            avail = dict(have)
-            for k, v in pending.items(): avail[k] = avail.get(k, 0) + v
-        else:
-            avail = dict(avail)
+        lots = self.make_lots(have, pending) if avail is None else copy.deepcopy(avail)
         steps, missing = [], []
         self.plan_used = used = {}      # what the plan takes from the hold (and pending jobs), for the Plan tab
+        self.want_ore = {}
 
-        def take(name, q):
-            t = min(avail.get(name, 0), q); avail[name] = avail.get(name, 0) - t
-            if t > 1e-6: used[name] = used.get(name, 0) + t
-            return q - t
+        def draw(ls, q):
+            """Take up to q out of these lots, biggest first; returns what is still short."""
+            for l in sorted(ls, key=lambda l: -l["q"]):
+                if q <= 1e-9: break
+                t = min(l["q"], q); l["q"] -= t; q -= t
+                if not l["new"] and t > 1e-6: used[l["name"]] = used.get(l["name"], 0) + t
+            return max(q, 0)
 
-        def need_item(name, q, d):
-            short = take(name, q)
+        def add(name, q, lost=frozenset()):
+            if q > 1e-6: lots.setdefault(name, []).append({"q": q, "id": None, "lost": lost, "new": True, "name": name})
+
+        for n, ls in lots.items():
+            for l in ls: l["name"] = n
+
+        def need_item(name, q, d, take=True):
+            short = draw(lots.get(name, []), q) if take else q
             if short <= 1e-6: return
             opts = [(rid, per) for rid, per in MAKES.get(name, []) if REC[rid]["kind"] != "refine"]
             if not opts or d > 8: missing.append((name, short, "no recipe on this ship", None)); return
             rid, per = max(opts, key=lambda x: x[1])
             runs = math.ceil(short / per); steps.append((d, rid, runs))
-            for o in REC[rid]["outputs_per_run"]:      # extra output beyond what we needed is available to others
-                if o["name"] == name: avail[name] = avail.get(name, 0) + runs * per - short
+            add(name, runs * per - short)      # extra output beyond what we needed is available to others
             need_inputs(rid, runs, d + 1)
 
-        def need_material(inp, q, d, rid=None):
+        def need_material(inp, q, d, rid):
             """An 'any item carrying' input takes ONE material type per job (the game refuses a mix), so pick the
-            type that gets there: one already in the hold, or the one refining/printing can bring up the most."""
+            type that gets there: one already in the hold, or the one refining/printing can bring up the most.
+            Only what carries the asked traits counts: stacks the recipe lists, and refines that keep them."""
             quals = [t["type_name"] for t in inp.get("qualifying_types", [])]
             if not quals: missing.append((inp["name"], q, "no material qualifies", None)); return
-            el = self.eligible(rid, inp) if rid else {}
-            # only stacks the recipe lists count (a variant can lack the trait: 67k C-Salt that carries no Entanglement)
-            have_t = {n: min(avail.get(n, 0), el.get(n, 0) + pending.get(n, 0)) if rid else avail.get(n, 0) for n in quals}
+            traits, ids = set(inp.get("traits") or []), self.eligible_ids(rid, inp)
+            fits = lambda l: l["id"] in ids if l["id"] is not None else not (l["lost"] & traits)
+            good = {n: [l for l in lots.get(n, []) if fits(l)] for n in quals}
+            have_t = {n: sum(l["q"] for l in good[n]) for n in quals}
             best = max(quals, key=lambda n: have_t[n])
-            if have_t[best] >= q - 1e-6: take(best, q); return
-            ref = {}          # type -> refine options that yield it, best yield first
-            for rid, r in REC.items():
-                if r["kind"] != "refine": continue
+            if have_t[best] >= q - 1e-6: draw(good[best], q); return
+            ref, batches = {}, {}      # type -> refines listing it (best expected yield first); refine -> ore in the hold
+            for r_id, r in REC.items():
+                ore = r["inputs_per_run"][0]
+                if r["kind"] != "refine" or not ore.get("type_id"): continue
                 for o in r["outputs_per_run"]:
                     if o["name"] in quals and o["per_run"] > 0:
-                        ref.setdefault(o["name"], []).append((o["per_run"], rid, r["inputs_per_run"][0]["name"]))
-            printed = {n for n in quals if any(REC[rid]["kind"] != "refine" for rid, _ in MAKES.get(n, []))}
+                        y = o["per_run"] * (CRUDE_SHARE.get(o["name"], 1) if ore["name"] == CRUDE else 1)
+                        ref.setdefault(o["name"], []).append((y / ore["per_run"], r_id, ore["name"]))
+                        if r_id not in batches: batches[r_id] = self.ore_batches(r_id, lots)
+            for v in ref.values(): v.sort(reverse=True)
+            printed = {n for n in quals if any(REC[r_id]["kind"] != "refine" for r_id, _ in MAKES.get(n, []))}
             def trial(n):     # (short left after refining, refine steps) for making the input out of type n alone
-                short, ores, st = q - have_t[n], {}, []
-                for y, rid, ore in sorted(ref.get(n, []), reverse=True):
+                short, st = q - have_t[n], []
+                opts = [(b["out"][n][0] / REC[r_id]["inputs_per_run"][0]["per_run"], b["out"][n][0], r_id, b)
+                        for _, r_id, _ in ref.get(n, []) for b in batches[r_id]
+                        if b["out"].get(n, (0,))[0] > 0 and not (b["out"][n][1] & traits)]
+                for _, y, r_id, b in sorted(opts, key=lambda x: -x[0]):
                     if short <= 1e-6: break
-                    k = min(int(avail.get(ore, 0) - ores.get(ore, 0)), math.ceil(short / y))
-                    if k <= 0: continue
-                    ores[ore] = ores.get(ore, 0) + k; st.append((rid, k, ore)); short -= k * y
+                    k = min(b["runs"], math.ceil(short / y - 1e-9))
+                    if k > 0: st.append((r_id, k, b)); short -= k * y
                 return max(short, 0), st
             trials = {n: trial(n) for n in quals}
-            # covered by refining beats printing beats short; within each, the most already in the hold
-            T = min(quals, key=lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, trials[n][0], -have_t[n]))
+            # covered by refining beats printing beats short; short: the one that takes the least ore to finish
+            def cost(n):
+                short = trials[n][0]
+                if short <= 1e-6: return 0
+                # units of ore, with pocket ores and salvage weighted as harder to find than rocks you can see
+                hard = lambda ore: 1 if ore == CRUDE or ROCKS.get(ore, POCKET) != POCKET else 5 if ore in ROCKS else 50
+                return min((hard(ore) * short / y for y, _, ore in ref.get(n, [])), default=1e15 + short)
+            T = min(quals, key=lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, cost(n), -have_t[n]))
             short, st = trials[T]
-            take(T, have_t[T])
-            for rid, k, ore in st:
-                avail[ore] = avail.get(ore, 0) - k; used[ore] = used.get(ore, 0) + k; steps.append((d, rid, k))
+            lacking = sum(l["q"] for l in lots.get(T, []) if not fits(l))
+            dud = sum(b["runs"] for _, r_id, _ in ref.get(T, []) for b in batches[r_id] if T in b["out"] and b["out"][T][1] & traits)
+            draw(good[T], have_t[T]); left = q - have_t[T]
+            for r_id, k, b in st:
+                draw(b["lots"], k * REC[r_id]["inputs_per_run"][0]["per_run"]); steps.append((d, r_id, k))
+                w = self.want_ore.setdefault(r_id, []); w += [i for i in b["ids"] if i not in w]
+                for n, (y, lost) in b["out"].items():      # everything a refine gives is there for the other inputs too
+                    made = k * y
+                    if n == T: t = min(left, made); left -= t; made -= t
+                    add(n, made, lost)
             if short <= 1e-6: return
-            if T in printed: avail[T] = 0; need_item(T, short, d); return
-            ores = sorted({ore for y, rid, ore in sorted(ref.get(T, []), reverse=True)[:4]})
-            missing.append((inp["name"].replace("Any item carrying · ", "") + f" (as {T}, one type per job)", short,
-                            "mine/refine: " + ", ".join(ores) if ores else "no refine gives it", ref.get(T, [])))
+            if T in printed: need_item(T, short, d, take=False); return
+            ores = list(dict.fromkeys(ore for _, _, ore in ref.get(T, [])[:4]))
+            hint = "mine/refine: " + ", ".join(ores) if ores else "no refine gives it"
+            rift = [RIFT_FOR[t] for t in inp.get("traits") or [] if t in RIFT_FOR] if CRUDE in ores else []
+            if rift: hint += " (" + max(rift, key=len) + ")"
+            if lacking > 0.05: hint += f"; {lacking:,.0f} kg of {T} you have lacks a needed trait"
+            if dud: hint += f"; ore you carry would give {T} without it"
+            missing.append((re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]) + f" (as {T}, one type per job)", short, hint,
+                            [(y, r_id, ore, T, max(rift, key=len) if rift and ore == CRUDE else "") for y, r_id, ore in ref.get(T, [])]))
 
         def need_inputs(rid, runs, d):
-            for inp in REC[rid]["inputs_per_run"]:
+            # the pickiest inputs choose first, so a looser one doesn't use up the only stack that fits them
+            for inp in sorted(REC[rid]["inputs_per_run"], key=lambda i: -len(i.get("traits") or [])):
                 q = inp["per_run"] * runs
                 if inp.get("type_id"): need_item(inp["name"], q, d)
                 else: need_material(inp, q, d, rid)
 
         runs = math.ceil(qty / REC[t_rid]["outputs_per_run"][0]["per_run"])
         steps.append((0, t_rid, runs)); need_inputs(t_rid, runs, 1)
-        return steps, missing, avail
+        return steps, missing, lots
 
-    def eligible(self, rid, inp):
-        """{type: amount} of an 'any item carrying' input that the recipe accepts: the stacks list_recipes lists for it
-        (biggest STACK_CAP per type). Read again only when a stack of one of its materials appears that it hasn't seen."""
+    def eligible_ids(self, rid, inp):
+        """Stack ids of an 'any item carrying' input that the recipe accepts: the ones list_recipes lists for it. Read again only when a stack of one of its materials appears that it hasn't seen."""
         quals = {t["type_name"] for t in inp.get("qualifying_types", [])}
         now = {i["item_id"]: i for i in self.items if i["type_name"] in quals}
         key = (rid, inp["name"]); c = self._elig.get(key)
@@ -353,9 +457,14 @@ class Engine:
                     if i2.get("name") == inp["name"]: ok |= {s["item_id"] for s in i2.get("stacks", [])}
             else: ok = set(now)
             c = self._elig[key] = {"seen": set(now), "ok": ok}
+        return c["ok"]
+
+    def eligible(self, rid, inp):
+        """{type: amount} of what an 'any item carrying' input accepts (biggest STACK_CAP stacks per type)."""
+        ok, quals = self.eligible_ids(rid, inp), {t["type_name"] for t in inp.get("qualifying_types", [])}
         qs = {}
-        for iid, i in now.items():
-            if iid in c["ok"]: qs.setdefault(i["type_name"], []).append(i["quantity"])
+        for i in self.items:
+            if i["item_id"] in ok and i["type_name"] in quals: qs.setdefault(i["type_name"], []).append(i["quantity"])
         return {n: sum(sorted(q, reverse=True)[:STACK_CAP]) for n, q in qs.items()}
 
     def can_run(self, rid, have):
@@ -369,12 +478,38 @@ class Engine:
             n = min(n, int(h // inp["per_run"]) if inp["per_run"] > 0 else n)
         return n
 
-    @staticmethod
-    def pending_of(J):
-        p = {}
-        for j in J.values():
-            if j and j.get("state") != "ready":
-                for m in j.get("makes", []): p[m["type_name"]] = p.get(m["type_name"], 0) + m["quantity"]
+    def lost_of(self, rid, ids):
+        """{material: traits} the output of these ore stacks lacks, from the previews already read."""
+        ids, lost = {str(i) for i in ids}, {}
+        for (r, key), c in self._ore.items():
+            if r == rid and c["out"] and ids & {str(i) for i in key}:
+                for n, (_, l) in c["out"].items(): lost[n] = lost.get(n, frozenset()) | l
+        return lost
+
+    def book(self, rid, k, have):
+        """Take a started job's inputs off have and our copy of the stacks, so the next job doesn't count them again."""
+        for inp in self.REC[rid]["inputs_per_run"]:
+            q, ok = inp["per_run"] * k, None
+            if inp.get("type_id"): t = inp["name"]
+            else:      # one type per job: it came out of the accepted type with the most
+                el, ok = self.eligible(rid, inp), self.eligible_ids(rid, inp)
+                t = max(el, key=el.get, default=None)
+            if not t: continue
+            have[t] = have.get(t, 0) - q
+            for i in sorted((i for i in self.items if i["type_name"] == t and (ok is None or i["item_id"] in ok)), key=lambda i: -i["quantity"]):
+                x = min(q, i["quantity"]); i["quantity"] -= x; q -= x
+                if q <= 1e-9: break
+
+    def pending_of(self, J):
+        """What the running jobs will make; the traits a refine started here comes out without go to _pend_lost."""
+        p, self._pend_lost = {}, []
+        for mod, j in J.items():
+            if not j: self._job_lost.pop(mod, None); continue
+            if j.get("state") == "ready": continue
+            rid, lost = self._job_lost.get(mod, (None, {}))
+            for m in j.get("makes", []):
+                n = m["type_name"]; p[n] = p.get(n, 0) + m["quantity"]
+                if rid == j.get("recipe_id") and lost.get(n): self._pend_lost.append((n, m["quantity"], lost[n]))
         return p
 
     # ---------- shopping list ----------
@@ -397,25 +532,31 @@ class Engine:
         """Ore to mine for everything still short, after what is in cargo. One unit of ore gives all its
         materials at once, so pick the fewest ores that cover every shortfall: rocks you can see first
         (pocket ores like Noble only when nothing else gives it), then the ore covering most shortfalls."""
-        need, cant = [], []
+        need, cant, per, notes = [], [], {}, {}
         for what, short, hint, ref in missing:
-            (need if ref else cant).append((what, short, {ore: y for y, rid, ore in ref} if ref else {}))
+            (need if ref else cant).append((what, short, {r[2]: r[0] for r in ref} if ref else {}))      # ore -> amount per UNIT of ore
+            for y, rid, ore, T, rift in ref or []:
+                per[ore] = self.REC[rid]["inputs_per_run"][0]["per_run"]
+                notes.setdefault((ore, what), rift if rift else f"{T} varies by rock, can be none" if T in VARIES.get(ore, ()) else "")
+        def ore_units(ore, sh, y):      # whole runs only (Crude Matter goes in 30 at a time)
+            return int(math.ceil(sh / (y * per[ore]) - 1e-9) * per[ore])
         picks = []
         while need:
             cands = {ore for _, _, ys in need for ore in ys}
 
             def score(ore):
                 cov = [(w, sh, ys) for w, sh, ys in need if ore in ys]
-                units = max(math.ceil(sh / ys[ore]) for w, sh, ys in cov)
+                units = max(ore_units(ore, sh, ys[ore]) for w, sh, ys in cov)
                 return (ROCKS.get(ore, "") != POCKET and ore in ROCKS, len(cov), -units), cov, units
             ore = max(sorted(cands), key=lambda o: score(o)[0]); _, cov, units = score(ore)
             alt = {}
             for w, sh, ys in cov:
                 for o2 in sorted(ys, key=lambda o: -ys[o])[:3]:
-                    if o2 != ore: alt[o2] = max(alt.get(o2, 0), math.ceil(sh / ys[o2]))
+                    if o2 != ore: alt[o2] = max(alt.get(o2, 0), ore_units(o2, sh, ys[o2]))
             v = self.unit_m3(ore, items)
             picks.append({"ore": ore, "units": units, "m3": units * v if v else None,
-                          "rocks": ROCKS.get(ore, "salvage / other sources"),
+                          "rocks": "rifts" if ore == CRUDE else ROCKS.get(ore, "salvage / other sources"),
+                          "note": "; ".join(dict.fromkeys(notes[(ore, w)] for w, _, _ in cov if notes.get((ore, w)))),
                           "covers": [{"what": w, "short": sh} for w, sh, ys in cov],
                           "alts": [{"ore": o2, "units": u} for o2, u in sorted(alt.items(), key=lambda kv: kv[1])]})
             need = [n for n in need if ore not in n[2]]
@@ -479,8 +620,12 @@ class Engine:
         (a Thruster Chamber stack rolls its own stats too) as well as 'any item carrying' materials."""
         full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])[0]; pick = []
         if full.get("kind") == "refine":   # ore: just feed the biggest stacks
+            want = self.want_ore.get(rid) or []      # the stacks the plan chose: others may give it without a needed trait
             for inp in full.get("inputs_per_run", []):
-                pick += [str(s["item_id"]) for s in sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])[:4]]
+                by, got = {s["item_id"]: s for s in inp.get("stacks", [])}, 0
+                for i in want:
+                    if i in by and got < inp["per_run"] * runs - 1e-9: pick.append(str(i)); got += by[i]["quantity"]
+                if not want: pick += [str(s["item_id"]) for s in sorted(by.values(), key=lambda s: -s["quantity"])[:4]]
             return pick
         for inp in full.get("inputs_per_run", []):    # an input the stacks can't cover: every preview would fail, skip them
             if sum(s["quantity"] for s in inp.get("stacks", [])) < inp["per_run"] * runs - 1e-9: return pick
@@ -515,7 +660,7 @@ class Engine:
             if len(stacks) < 2: pick += base; continue
             rest = [x for later in inps[i + 1:] for x in cover(later)]
             need = inp["per_run"] * runs
-            name = inp["name"].replace("Any item carrying · ", "")
+            name = re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"])
             alone = [s for s in stacks if s["quantity"] >= need - 1e-9]
             sets = [[s] for s in alone[:self.MAX_PREVIEWS]]
             if len(sets) < self.MAX_PREVIEWS:   # stacks too small alone: each one topped up with the biggest others
@@ -557,7 +702,8 @@ class Engine:
                 # non-leftover types first, so the rest of the Olivine/Pyroxene can still go (was: kept every stack)
                 quals = {t["type_name"] for t in inp.get("qualifying_types", [])}
                 q = inp["per_run"] * max(1, runs)
-                for i in sorted((i for i in items if i["type_name"] in quals), key=lambda i: (i["type_name"] in JUNK, -i["quantity"])):
+                ok = self.eligible_ids(rid, inp)      # stacks without the trait don't help, so they are no reason to keep them
+                for i in sorted((i for i in items if i["type_name"] in quals and i["item_id"] in ok), key=lambda i: (i["type_name"] in JUNK, -i["quantity"])):
                     if q <= 0: break
                     keep_ids.add(i["item_id"]); q -= i["quantity"]
         junk = [i for i in items if i["type_name"] in JUNK and i["type_name"] not in needed and i["item_id"] not in keep_ids]
@@ -642,12 +788,8 @@ class Engine:
                     if res.get("started"):
                         self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
                         self.prog["jobs"][mod] = (rid, k); need[rid] = max(0, need.get(rid, 0) - k)
-                        for inp in r["inputs_per_run"]:      # book the inputs so the next job/step this round doesn't count them
-                            if inp.get("type_id"): have[inp["name"]] = have.get(inp["name"], 0) - inp["per_run"] * k
-                            else:
-                                q = inp["per_run"] * k     # one type per job: it came out of the type with the most
-                                t = max((x["type_name"] for x in inp.get("qualifying_types", [])), key=lambda n: have.get(n, 0), default=None)
-                                if t: have[t] = have.get(t, 0) - q
+                        if r["kind"] == "refine": self._job_lost[mod] = (rid, self.lost_of(rid, ids))
+                        self.book(rid, k, have)
                         n = min(n - k, self.can_run(rid, have))
                         ready = self.any_ready()                         # also refreshes the Facilities tab after EVERY start
                         if r["kind"] != "refine" and ready:              # a job finished while this one was being set up:
@@ -657,6 +799,7 @@ class Engine:
                         if "not even one run" in m:
                             if self._nocover.get(rid) != sig: self.say(f"{r['name']}: what's here can't cover a run yet: {tidy(m)}")
                             self._nocover[rid] = sig
+                        elif "OutOfRange" in m and free: continue      # those stacks are out of this facility's reach: try the next
                         else: self.say(f"{r['name']} x{k} refused: {tidy(m)}")
                         break
             running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip) or started
