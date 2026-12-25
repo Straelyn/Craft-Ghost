@@ -26,6 +26,29 @@ ROCKS = {"Bloom": "Ingot", "Brimstone": "Murk", "Pyroxenite": "Spar, Rind", "Fie
          "Bitumen": "Pitch, Tinder", "Peridotite": "Marrow", "Greenstone": "Mire, Scale", "Basalt": "Glaze",
          "Inkstone": "Bone, Char, Ember, Grist, Soot",
          "Noble": POCKET, "Clinker": POCKET, "Hoarfrost": POCKET, "Floe": POCKET}
+# The other regoliths come as a smaller part of these rocks, biggest share first (the rocks' in-game Regoliths tab).
+PART_OF = {"Adamant": "Grist, Char, Flint, Mire, Bone, Ember, Scale, Soot, Spall", "Lampblack": "Pitch, Grist, Char, Mire, Bone, Ember, Scale, Soot",
+           "Ochre": "Char, Mire, Scale, Rind, Marrow, Glaze", "Evaporite": "Scale, Mire", "Noble": "Ingot", "Clinker": "Ingot, Marrow, Flint, Spar",
+           "Hoarfrost": "Tinder, Pitch, Grist", "Floe": "Tinder, Pitch, Grist"}
+
+
+def ore_tier(ore):
+    """2 = a rock is mostly this, 1 = a regolith that comes as a part of rocks, 0 = loot (salvage, stacks): nothing you can go and mine."""
+    if ore == CRUDE or ROCKS.get(ore, POCKET) != POCKET: return 2
+    return 1 if ore in ROCKS or ore in PART_OF else 0
+
+
+def found_in(ore):
+    if ore == CRUDE: return "rifts"
+    if ore in PART_OF: return "small part of " + PART_OF[ore] + (", or " + POCKET if ore in ROCKS else "")
+    return ROCKS.get(ore, "loot: salvage, wrecks")
+
+
+class Ref(list):
+    """The refines that give a missing material [(amount per ore unit, recipe, ore, material, rift note)], plus the other
+    materials the input takes, best first: others = [(material, short, Ref, stat changes against the planned one)]."""
+    others = ()
+
 
 # Outputs whose amount depends on the rock the ore came from, and can be nothing (game data, recipeoutputyield*).
 VARIES = {"Brimstone": ("Chromite-spinel", "Copper"), "Bloom": ("Schreibersite", "Tetrataenite"), "Noble": ("Platinoids",),
@@ -485,7 +508,7 @@ class Engine:
                 short = trials[n][0]
                 if short <= 1e-6: return 0
                 # units of ore, with pocket ores and salvage weighted as harder to find than rocks you can see
-                hard = lambda ore: 1 if ore == CRUDE or ROCKS.get(ore, POCKET) != POCKET else 5 if ore in ROCKS else 50
+                hard = lambda ore: {2: 1, 1: 5, 0: 50}[ore_tier(ore)]
                 return min((hard(ore) * short / y for y, _, ore in ref.get(n, [])), default=1e15 + short)
             level = lambda n: -round(Q.get(n, -9) / 0.005) if Q else 0      # better materials first, in half-percent steps
             order = lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, cost(n), -have_t[n])
@@ -495,10 +518,12 @@ class Engine:
             elif goals and Q and can_get: T = min(can_get, key=lambda n: (level(n),) + order(n))    # to mine anyway: what the picked stats want
             else: T = min(quals, key=order)
             chose(T)
-            up = [n for n in Q if n != T and n in can_get + ready and Q[n] > Q.get(T, -9) + 0.01]
+            refs = lambda n: Ref((y, r_id, ore, n, "") for y, r_id, ore in ref.get(n, []))
+            change = lambda n: self.statbook.compare(item, rid, slot, T, n, picks) if Q and n in sid and T in sid else []
+            up = sorted((n for n in Q if n != T and n in can_get + ready and Q[n] > Q.get(T, -9) + 0.01), key=lambda n: (level(n),) + order(n))
             if up and T in Q:
-                B = min(up, key=lambda n: (level(n),) + order(n))
-                self.note_better(item, rid, slot, inp, T, B, q, have_t[B], trials[B][0], ref.get(B, []), picks)
+                B = up[0]
+                self.note_better(item, rid, slot, inp, T, B, q, have_t[B], [(n, trials[n][0], refs(n), change(n)) for n in up])
             short, st = trials[T]
             lacking = sum(l["q"] for l in lots.get(T, []) if not fits(l))
             dud = sum(b["runs"] for _, r_id, _ in ref.get(T, []) for b in batches[r_id] if T in b["out"] and b["out"][T][1] & traits)
@@ -518,8 +543,10 @@ class Engine:
             if rift: hint += " (" + max(rift, key=len) + ")"
             if lacking > 0.05: hint += f"; {lacking:,.0f} kg of {T} you have lacks a needed trait"
             if dud: hint += f"; ore you carry would give {T} without it"
+            full = Ref((y, r_id, ore, T, max(rift, key=len) if rift and ore == CRUDE else "") for y, r_id, ore in ref.get(T, []))
+            full.others = [(n, trials[n][0], refs(n), change(n)) for n in sorted((n for n in quals if n != T and ref.get(n)), key=lambda n: (level(n),) + order(n))]
             missing.append((re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]) + f" (as {T}, one type per job)", short, hint,
-                            [(y, r_id, ore, T, max(rift, key=len) if rift and ore == CRUDE else "") for y, r_id, ore in ref.get(T, [])]))
+                            full))
 
         def need_inputs(rid, runs, d):
             # the pickiest inputs choose first, so a looser one doesn't use up the only stack that fits them
@@ -622,21 +649,43 @@ class Engine:
                 if rid == j.get("recipe_id") and lost.get(n): self._pend_lost.append((n, m["quantity"], lost[n]))
         return p
 
-    def note_better(self, item, rid, slot, inp, T, B, q, have, short, ref, picks):
-        """Remember that material B would make a better item than T, the one the plan uses for this input."""
+    def note_better(self, item, rid, slot, inp, T, B, q, have, ups):
+        """Remember that material B would make a better item than T, the one the plan uses for this input.
+        ups = every material better than T, best first: [(material, short, Ref, stat changes against T)]."""
         old = next((b for b in self.better if b["key"] == (rid, inp["name"]) and b["use"] == T and b["better"] == B), None)
-        if old:      # the same recipe planned in two places: one warning (the second place finds what was held used up or not, so add up)
-            old["need"] += q; old["short"] += short; return
+        if old:      # the same recipe planned in two places: one warning, with both amounts
+            more = {n: sh for n, sh, _, _ in ups}
+            old["need"] += q; old["short"] += more[B]; old["ups"] = [(n, sh + more.get(n, 0), r, st) for n, sh, r, st in old["ups"]]; return
         self.better.append({"key": (rid, inp["name"]), "part": self.REC[rid]["name"], "input": re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]),
-                            "use": T, "better": B, "need": q, "have": have, "short": short,
-                            "stats": self.statbook.compare(item, rid, slot, T, B, picks), "ref": [(y, r, ore, B, "") for y, r, ore in ref]})
+                            "use": T, "better": B, "need": q, "have": have, "short": ups[0][1], "stats": ups[0][3], "ups": ups})
 
     def better_view(self):
-        """The last plan's warnings for the page: with the ore for what is short of the better material."""
-        return [dict({k: v for k, v in b.items() if k not in ("key", "ref")},
-                     ores=[{"ore": o["ore"], "units": o["units"], "rocks": o["rocks"], "m3": o["m3"], "alts": o["alts"]} for o in
-                           self.shopping([(b["better"], b["short"], "", b["ref"])], self.items)["ores"]] if b["ref"] and b["short"] > 1e-6 else [])
-                for b in self.better]
+        """The last plan's warnings for the page, each with the regoliths (and loot) that would fix it."""
+        return [dict({k: v for k, v in b.items() if k not in ("key", "ups")}, **self.options(b["ups"], self.items)) for b in self.better]
+
+    MIN_OPTIONS = 3      # the shopping list shows at least this many regoliths for everything, when that many exist
+    MAX_LOOT = 500       # loot it would take more of than this is no real option
+
+    def options(self, mats, items, skip=()):
+        """{"options": regoliths, "loot": salvage} for getting one of these materials [(material, short, Ref, stat changes)],
+        best first. The first material's regoliths come first; the next materials fill up until there are MIN_OPTIONS."""
+        opts, loot, seen = [], [], set(skip)
+        for n, short, ref, stats in mats:
+            if short <= 1e-6: continue
+            rows = {}
+            for y, rid, ore, _, _ in ref:
+                if ore in seen or y <= 0: continue
+                per = self.REC[rid]["inputs_per_run"][0]["per_run"]; units = int(math.ceil(short / (y * per) - 1e-9) * per)
+                if ore not in rows or units < rows[ore]["units"]:
+                    rows[ore] = {"ore": ore, "units": units, "rocks": found_in(ore), "material": n, "short": short, "stats": stats,
+                                 "note": f"{n} varies by rock, can be none" if n in VARIES.get(ore, ()) else ""}
+            for r in sorted(rows.values(), key=lambda r: r["units"]):
+                if ore_tier(r["ore"]) == 0:
+                    if len(loot) < 3 and r["units"] <= self.MAX_LOOT: loot.append(r); seen.add(r["ore"])
+                elif len(opts) + len(skip) < self.MIN_OPTIONS: opts.append(r); seen.add(r["ore"])
+        for r in opts:
+            v = self.unit_m3(r["ore"], items); r["m3"] = r["units"] * v if v else None
+        return {"options": opts, "loot": loot}
 
     # ---------- shopping list ----------
     def unit_m3(self, ore, items):
@@ -650,7 +699,9 @@ class Engine:
         v = None
         if tid:
             for a in self.call("show_info", type_id=tid).get("attributes", []):
-                if a.get("name") == "Volume": v = a.get("raw")
+                if a.get("name") == "Volume":
+                    m = re.match(r"[\d.,]+", str(a.get("raw") if a.get("raw") is not None else a.get("value") or ""))      # "1 m³"
+                    v = float(m.group(0).replace(",", "")) if m else None
         self._vol[ore] = v
         return v
 
@@ -658,9 +709,11 @@ class Engine:
         """Ore to mine for everything still short, after what is in cargo. One unit of ore gives all its
         materials at once, so pick the fewest ores that cover every shortfall: rocks you can see first
         (pocket ores like Noble only when nothing else gives it), then the ore covering most shortfalls."""
-        need, cant, per, notes = [], [], {}, {}
+        need, cant, per, notes, others = [], [], {}, {}, {}
         for what, short, hint, ref in missing:
             (need if ref else cant).append((what, short, {r[2]: r[0] for r in ref} if ref else {}))      # ore -> amount per UNIT of ore
+            for n, sh2, r2, st in getattr(ref, "others", ()):      # other materials the same input takes, for more options
+                o = others.setdefault(what, {}).setdefault(n, [0, r2, st]); o[0] += sh2
             for y, rid, ore, T, rift in ref or []:
                 per[ore] = self.REC[rid]["inputs_per_run"][0]["per_run"]
                 notes.setdefault((ore, what), rift if rift else f"{T} varies by rock, can be none" if T in VARIES.get(ore, ()) else "")
@@ -673,18 +726,29 @@ class Engine:
             def score(ore):
                 cov = [(w, sh, ys) for w, sh, ys in need if ore in ys]
                 units = max(ore_units(ore, sh, ys[ore]) for w, sh, ys in cov)
-                return (ROCKS.get(ore, "") != POCKET and ore in ROCKS, len(cov), -units), cov, units
+                return (ore_tier(ore), len(cov), -units), cov, units
             ore = max(sorted(cands), key=lambda o: score(o)[0]); _, cov, units = score(ore)
-            alt = {}
+            alt = {}      # what else would do: {ore: (units, what it covers)}
             for w, sh, ys in cov:
-                for o2 in sorted(ys, key=lambda o: -ys[o])[:3]:
-                    if o2 != ore: alt[o2] = max(alt.get(o2, 0), ore_units(o2, sh, ys[o2]))
+                for o2, y in ys.items():
+                    if o2 != ore: u, ws = alt.get(o2, (0, [])); alt[o2] = (max(u, ore_units(o2, sh, y)), ws + [w])
+            rows = [{"ore": o2, "units": u, "rocks": found_in(o2), "material": "", "stats": [], "only": ws if len(ws) < len(cov) else [],
+                     "note": "; ".join(dict.fromkeys(notes[(o2, w)] for w in ws if notes.get((o2, w))))}
+                    for o2, (u, ws) in sorted(alt.items(), key=lambda kv: (-len(kv[1][1]), kv[1][0]))]
+            loot = [r for r in rows if ore_tier(r["ore"]) == 0 and r["units"] <= self.MAX_LOOT][:3]
+            alts = [r for r in rows if ore_tier(r["ore"]) > 0][:max(self.MIN_OPTIONS - 1, 0)]
+            for r in alts:
+                v = self.unit_m3(r["ore"], items); r["m3"] = r["units"] * v if v else None
+            if len(cov) == 1 and len(alts) < self.MIN_OPTIONS - 1:      # few regoliths give this material: other materials the input takes
+                w = cov[0][0]
+                alts += self.options([(n, sh2, r2, st) for n, (sh2, r2, st) in others.get(w, {}).items()], items,
+                                     skip=[ore] + [r["ore"] for r in alts])["options"]
             v = self.unit_m3(ore, items)
             picks.append({"ore": ore, "units": units, "m3": units * v if v else None,
-                          "rocks": "rifts" if ore == CRUDE else ROCKS.get(ore, "salvage / other sources"),
+                          "rocks": found_in(ore),
                           "note": "; ".join(dict.fromkeys(notes[(ore, w)] for w, _, _ in cov if notes.get((ore, w)))),
                           "covers": [{"what": w, "short": sh} for w, sh, ys in cov],
-                          "alts": [{"ore": o2, "units": u} for o2, u in sorted(alt.items(), key=lambda kv: kv[1])]})
+                          "alts": alts, "loot": loot})
             need = [n for n in need if ore not in n[2]]
         return {"ores": picks, "cant": [{"what": w, "short": sh} for w, sh, _ in cant]}
 

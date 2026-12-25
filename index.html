@@ -102,6 +102,7 @@
   .want button:hover{color:var(--hi);border-color:#5ad8d3aa}
   .want button.w1{color:var(--hi);border-color:var(--cyan);background:#0f2020}
   .want button.w3{color:var(--amber-pale);border-color:var(--amber);background:#2a1f0f}
+  tr.opt td{padding-top:3px;padding-bottom:3px;color:var(--silver)} tr.opt .ore{color:var(--title)} tr.grp td{border-bottom:none;padding-top:9px;color:var(--title)}
   .better{margin:7px 0 2px;padding:6px 8px;border:1px solid #f2b45c55;border-left:3px solid var(--warn);background:#f2b45c0a}
   .better b{color:var(--title);font-weight:600} .better .warn{font-weight:600}
   .q.bad .nm{color:var(--bad);text-decoration:underline dotted}
@@ -378,24 +379,28 @@ function shopHTML(){
   let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
   for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
     <td>${esc(o.rocks)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td><td class="covers">${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
-    ${o.alts.length ? `<div class="alts">or instead: ${o.alts.map(a => esc(a.ore) + ' ~' + fmt(a.units)).join(', ')}</div>` : ''}</td></tr>`;
+    ${lootHTML(o.loot)}</td></tr>` + o.alts.map(a => `<tr class="opt"><td class="r">or ${fmt(a.units)}</td><td class="ore">${esc(a.ore)}</td><td class="r">${a.m3 ? fmt(a.m3) : '–'}</td>
+    <td>${esc(a.rocks)}${a.note ? `<div class="alts">${esc(a.note)}</div>` : ''}</td><td class="covers">${a.material ? `as ${esc(a.material)} <span class="acc">${tons(a.short)}</span> ${gainHTML(a)}` : a.only && a.only.length ? 'only ' + a.only.map(esc).join(', ') : 'same'}</td></tr>`).join('');
   for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
   return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + upgradesHTML();
 }
 const gainHTML = b => b.stats.slice(0, 4).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
 const kgs = n => n >= 1000 ? fmt(n / 1000, 1) + ' t' : fmt(n, n < 10 ? 2 : 0) + ' kg';
-function upgradesHTML(){      // ore for better materials than the plan uses: optional, so apart from what is missing
-  const up = S.plan ? S.plan.items.flatMap(it => (it.better || []).flatMap(b => (b.ores || []).map(o => ({it, b, o})))) : [];
+const lootHTML = l => l && l.length ? `<div class="alts">or from loot: ${l.map(a => esc(a.ore) + ' ×' + fmt(a.units)).join(', ')}</div>` : '';
+function upgradesHTML(){      // regoliths for better materials than the plan uses: optional, so apart from what is missing
+  const up = S.plan ? S.plan.items.flatMap(it => (it.better || []).filter(b => (b.options || []).length || (b.loot || []).length).map(b => ({it, b}))) : [];
   if (!up.length) return '';
-  return `<div class="sub">Optional: for better stats</div><table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>For</th></tr>` + up.map(({it, b, o}) =>
-    `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td><td>${esc(o.rocks)}</td>
-    <td>${kgs(b.short)} ${esc(b.better)} for ${esc(b.part)}<div class="alts">${esc(it.name)}: ${gainHTML(b)}</div>${o.alts.length ? `<div class="alts">or instead: ${o.alts.map(a => esc(a.ore) + ' ~' + fmt(a.units)).join(', ')}</div>` : ''}</td></tr>`).join('') + '</table>';
+  return `<div class="sub">Optional: for better stats</div><table><tr><th class="r">Units</th><th>Regolith</th><th class="r">≈ m³</th><th>Found in</th><th>Gives</th></tr>` + up.map(({it, b}) =>
+    `<tr class="grp"><td colspan="5">${esc(it.name)}: ${esc(b.part)}, ${esc(b.input)} <span class="alts">(now ${esc(b.use)}; any one of these)</span></td></tr>` + b.options.map(o =>
+    `<tr class="opt"><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td><td>${esc(o.rocks)}</td>
+    <td>${kgs(o.short)} ${esc(o.material)}: ${gainHTML(o)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td></tr>`).join('')
+    + (b.options.length < 3 || b.loot.length ? `<tr class="opt"><td></td><td colspan="4">${b.options.length < 3 ? `<div class="alts">No other regolith gives a better material than ${esc(b.use)} here.</div>` : ''}${lootHTML(b.loot)}</td></tr>` : '')).join('') + '</table>';
 }
 function betterHTML(it){
   const g = Object.keys(it.goals || {}), by = g.length ? 'for ' + g.map(esc).join(', ') : 'with every stat counted the same';
   if (!(it.better || []).length) return it.judged ? `<div class="note ok" style="margin:5px 0 0">Best materials in use ${by}.</div>` : '';
   return it.better.map(b => `<div class="better"><span class="warn">Better material:</span> <b>${esc(b.better)}</b> instead of ${esc(b.use)} in ${esc(b.part)} (${esc(b.input)})
-    <div>${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.ores.length ? ' Get ' + b.ores.map(o => `~${fmt(o.units)} ${esc(o.ore)} (${esc(o.rocks)})`).join(', ') + ', then plan again.' : ''}</div></div>`).join('');
+    <div>${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.options.length ? ' Mine ' + b.options.map(o => `~${fmt(o.units)} ${esc(o.ore)}${o.material !== b.better ? ` (gives ${esc(o.material)})` : ''}`).join(', or ') + ', then plan again. Rocks are in the Shopping tab.' : ''}</div></div>`).join('');
 }
 function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
