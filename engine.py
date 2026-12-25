@@ -241,6 +241,7 @@ class Engine:
             n = self.out_name(rid)
             out.setdefault(n, {"name": n, "rid": rid, "recipe": r["name"], "kind": r["kind"], "facs": list(r["facs"]),
                                "stats": self.statbook.stats(n) if self.statbook and r["kind"] != "refine" else [],
+                               "per": r["outputs_per_run"][0]["per_run"], "out_unit": r["outputs_per_run"][0].get("unit") or "units",
                                "unit": "kg" if self.by_kg(rid) else "", "step": KG_TARGETS[n] if self.by_kg(rid) else 1})
         return sorted(out.values(), key=lambda x: x["name"].lower())
 
@@ -761,7 +762,7 @@ class Engine:
         for n, (rid, qty) in enumerate(queue):
             self.goal = (self.out_name(rid), goals[n] if goals else {})
             steps, missing, avail = self.plan(have, self.pending_of(J), rid, qty, avail)
-            out.append({"rid": rid, "qty": qty, "unit": "kg" if self.by_kg(rid) else "", "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
+            out.append({"rid": rid, "qty": qty, "per": self.REC[rid]["outputs_per_run"][0]["per_run"], "unit": "kg" if self.by_kg(rid) else "", "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
                         "steps": [{"rid": r, "depth": d, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": n,
                                    "facs": list(self.REC[r]["facs"])} for d, r, n in self.merge_steps(steps)],
                         "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing],

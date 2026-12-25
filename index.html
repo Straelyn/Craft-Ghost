@@ -96,6 +96,7 @@
   .q input.qty::-webkit-inner-spin-button{appearance:none}
   .btn.st{padding:3px 6px;font-size:10px;letter-spacing:.06em;color:var(--silver);border-color:#5f7c7940;flex:none}
   .btn.st.set{color:var(--amber-pale);border-color:#f2b45c88} .btn.st.open{color:var(--hi);border-color:#5ad8d3aa}
+  .gets{padding:0 0 4px 22px;font-size:11px;color:var(--dim)} .gets b{color:var(--amber-pale);font-weight:400}
   .want{padding:2px 0 8px 22px;border-bottom:1px solid var(--line)}
   .want .chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
   .want button{background:var(--panel);color:var(--silver);border:1px solid #5f7c7960;padding:4px 7px;font:11px/1.2 var(--data);cursor:pointer}
@@ -277,6 +278,11 @@ $('find').onfocus = drawPicks;
 
 // ---------- queue ----------
 const statsOf = name => (targets.find(t => t.name === name) || {}).stats || [];
+const amt = n => fmt(n, n % 1 ? 1 : 0);
+function getsHTML(q){      // the queue counts runs: say what comes out of them
+  const t = targets.find(t => t.name === q.name); if (!t || t.unit === 'kg') return '';
+  return `<div class="gets" title="One run makes ${amt(t.per)} ${esc(t.out_unit)}">${fmt(q.qty)} run${q.qty === 1 ? '' : 's'} → <b>${amt(q.qty * t.per)} ${esc(t.out_unit === 'units' && q.qty * t.per === 1 ? 'unit' : t.out_unit)}</b></div>`;
+}
 function wantHTML(q, i){      // which stats this item should be good at
   const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
   const g = q.goals || {};
@@ -308,9 +314,9 @@ function drawQ(){
   put($('queue'), queue.length ? queue.map((q, i) => `
     <div class="q ${i === cur ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
       <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
-      <button class="btn ic" data-a="dn" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg less' : 'One fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span><button class="btn sm" data-a="mx" title="As much as what you carry can make">Max</button>` : `<span class="qty">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg more' : 'One more'}">+</button>
+      <button class="btn ic" data-a="dn" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg less' : 'One run fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span><button class="btn sm" data-a="mx" title="As much as what you carry can make">Max</button>` : `<span class="qty" title="Runs">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg more' : 'One run more'}">+</button>
       ${statsOf(q.name).length ? `<button class="btn st ${Object.keys(q.goals || {}).length ? 'set' : ''} ${i === openQ ? 'open' : ''}" data-a="st" title="Pick which stats matter: ${esc(Object.keys(q.goals || {}).join(', ') || 'all count the same now')}">Stats${Object.keys(q.goals || {}).length ? ' ' + Object.keys(q.goals).length : ''}</button>` : ''}<button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
-      <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${wantHTML(q, i)}${progHTML(i)}`).join('')
+      <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${getsHTML(q)}${wantHTML(q, i)}${progHTML(i)}`).join('')
     : '<div class="empty">Empty. Pick something above to build.</div>');
 }
 $('queue').onclick = e => {
@@ -406,8 +412,8 @@ function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
   return S.plan.items.map((it, i) => {
     const n = it.steps.filter(s => s.state === 'done').length, all = it.steps.length, fin = all && n === all;
-    return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.unit ? fmt(it.qty) + ' ' + it.unit : it.qty + ' ×'}</span> ${esc(it.name)}</span>
-      <span class="cnt">${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
+    return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.unit ? fmt(it.qty) + ' ' + it.unit : amt(it.qty) + ' ×'}</span> ${esc(it.name)}</span>
+      <span class="cnt">${it.per > 1 && !it.unit ? fmt(it.qty / it.per) + ' runs · ' : ''}${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
     ${it.steps.map(stepHTML).join('')}
     ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
     ${fin ? '' : betterHTML(it)}

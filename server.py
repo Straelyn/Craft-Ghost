@@ -4,7 +4,7 @@ Its own Ghost Protocol pairing (program "ghost-craft"), one persistent `ghostpro
 Light on the game: while idle it reads cargo + industry once every 30 s; while building, the engine's own reads
 (one of each per 30 s round) feed the page. Serves the page on http://127.0.0.1:8775  (run: py server.py)
 """
-import json, subprocess, threading, time, os, sys, glob, collections
+import json, math, subprocess, threading, time, os, sys, glob, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import engine as eng
 import updater
@@ -386,6 +386,7 @@ def ensure_loaded(force=False):
         ok = E.load()
     except Exception as e:
         view["error"] = str(e) or f"reading the recipes ended early ({type(e).__name__})"; return False
+    if ok: queue_to_runs()
     work["loaded"] = ok
     if not ok: view["error"] = "no industry facilities fitted (or the game isn't paired)"
     view["warn"] = POWER_OFF if ok and E.all_offline() else None
@@ -393,11 +394,23 @@ def ensure_loaded(force=False):
 
 
 def queue_rids():
-    """settings.queue -> [(rid, qty)], or raise ValueError naming the entry that isn't buildable."""
+    """settings.queue -> [(rid, amount to make)], or raise ValueError naming the entry that isn't buildable.
+    The queue counts runs (fuel: kg); the engine wants how much to make."""
     out = []
     for q in settings["queue"]:
-        out.append((E.find_target(q["name"]), max(1, int(q.get("qty") or 1))))
+        rid, n = E.find_target(q["name"]), max(1, int(q.get("qty") or 1))
+        out.append((rid, n if E.by_kg(rid) else n * E.REC[rid]["outputs_per_run"][0]["per_run"]))
     return out
+
+
+def queue_to_runs():
+    """Once: a queue saved by v1.2.32 or older counted units, so turn those into runs (50 Coolant -> 5)."""
+    if settings.get("queue_unit") == "runs": return
+    for q in settings["queue"]:
+        try: rid = E.find_target(q["name"])
+        except Exception: continue
+        if not E.by_kg(rid): q["qty"] = max(1, math.ceil(int(q.get("qty") or 1) / E.REC[rid]["outputs_per_run"][0]["per_run"] - 1e-9))
+    settings["queue_unit"] = "runs"; save_settings()
 
 
 def queue_goals():
