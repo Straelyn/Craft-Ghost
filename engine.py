@@ -528,7 +528,7 @@ class Engine:
             short, st = trials[T]
             lacking = sum(l["q"] for l in lots.get(T, []) if not fits(l))
             dud = sum(b["runs"] for _, r_id, _ in ref.get(T, []) for b in batches[r_id] if T in b["out"] and b["out"][T][1] & traits)
-            draw(good[T], have_t[T]); left = q - have_t[T]
+            draw(good[T], min(q, have_t[T])); left = max(q - have_t[T], 0)      # only what this input needs: the rest is for the other inputs
             for r_id, k, b in st:
                 draw(b["lots"], k * REC[r_id]["inputs_per_run"][0]["per_run"]); steps.append((d, r_id, k))
                 w = self.want_ore.setdefault(r_id, []); w += [i for i in b["ids"] if i not in w]
