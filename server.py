@@ -449,6 +449,23 @@ def do_plan():
     log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
 
 
+def do_max(i, name):
+    """The Max button: set a by-the-kg queue entry to everything the hold can make."""
+    if not ensure_loaded(): raise RuntimeError(view["error"])
+    q = settings["queue"]
+    same = lambda: i < len(settings["queue"]) and settings["queue"][i]["name"] == name
+    if not (0 <= i and same()): raise RuntimeError("the queue changed, press Max again")
+    rids = queue_rids(); rid = rids[i][0]
+    if not E.by_kg(rid): raise RuntimeError(f"{name} is not made by the kg")
+    kg, more, steps = E.max_kg(rid, rids[:i])
+    extra = f"{more:,} kg if it first makes " + ", ".join(f"{E.REC[r]['name']} ×{n}" for _, r, n in steps[:4]) if more else ""
+    if kg < 1: return {"text": f"nothing ready for {name}" + (f"; {extra}" if more else ": you don't carry enough for one run"), "cls": "bad"}
+    if settings["queue"] is not q or not same(): return {"text": "the queue changed, press Max again", "cls": "bad"}
+    q[i]["qty"] = min(9_999_999, kg); save_settings(); work["plan"] = None
+    return {"text": f"max {name}: {q[i]['qty']:,} kg from what you carry"
+            + (f" ({extra}: type that amount for it)" if more else ""), "cls": "good"}
+
+
 def do_build():
     if not ensure_loaded(force=True): raise RuntimeError(view["error"])     # fresh: the ship may have powered up
     if E.all_offline(): raise RuntimeError(POWER_OFF)
@@ -564,7 +581,7 @@ class H(BaseHTTPRequestHandler):
             q = []
             for x in (req.get("queue") or [])[:50]:
                 n = str(x.get("name") or "").strip()
-                if n: q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.REFINE_TARGETS else 9999, int(x.get("qty") or 1)))})
+                if n: q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.KG_TARGETS else 9999, int(x.get("qty") or 1)))})
             settings["queue"] = q; save_settings()
             if work["running"] != "build": work["plan"] = None     # a running build keeps its checklist
             r = {"queue": q}
@@ -580,6 +597,8 @@ class H(BaseHTTPRequestHandler):
             r = {"skip": settings["skip"], "note": "applies to the next build" if work["running"] else ""}
         elif cmd == "plan":
             r = run("plan", do_plan)
+        elif cmd == "max":
+            r = run("max", lambda: do_max(int(req.get("i")), str(req.get("name") or "")))
         elif cmd == "build":
             r = run("build", do_build)
         elif cmd == "scoop":

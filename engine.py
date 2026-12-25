@@ -40,8 +40,8 @@ RIFT_FOR = {"Entanglement": "rift age about 30 or more", "Nonlocal Coherence": "
             "Mirror Inertia": "rift texture under 50"}
 
 
-# Refined things you can queue like a build, by the kg (it has to be the refine's first output).
-REFINE_TARGETS = ("C-Fuel",)
+# Fuels are queued by the kg: {name: what the - and + buttons change it by}. C-Fuel is refined (its recipe's first output).
+KG_TARGETS = {"C-Fuel": 10000, "D-Fuel": 1000}
 
 
 class Stopped(Exception):
@@ -158,6 +158,15 @@ class Engine:
     def say(self, *a):
         self.log(" ".join(str(x) for x in a))
 
+    def ask(self, cmd, **args):
+        """A read, asked again (3 times in all) when the game gives no answer in time: no answer must not pass for 'nothing'."""
+        for n in range(3):
+            self.check()
+            r = self.call(cmd, **args)
+            if not (isinstance(r, dict) and r.get("code") and re.search(r"timeout|timed out|deadline|may or may not", json.dumps(r).lower())): return r
+            if n < 2: self.wait(2)
+        return r
+
     # ---------- recipe index: one list_recipes per facility type ----------
     def load(self):
         mods = self.call("list_modules").get("modules")
@@ -173,7 +182,10 @@ class Engine:
                     if not m.get("online", True):
                         self.OFF.add(m["module_id"])
         for ft, ids in self.FAC.items():
-            for r in self.call("list_recipes", module_id=ids[0]).get("recipes", []):
+            got = self.ask("list_recipes", module_id=ids[0])
+            if got.get("recipes") is None and got.get("code"):
+                raise RuntimeError(f"could not read what the {ft} makes: {tidy(got.get('message') or got['code'], 120)}")
+            for r in got.get("recipes") or []:
                 rr = self.REC.setdefault(r["recipe_id"], dict(r, facs={}))
                 rr["facs"][ft] = r.get("max_runs", 1)
         for rid, r in self.REC.items():
@@ -192,23 +204,25 @@ class Engine:
                 for mid, n in self.NAMES.items()]
 
     def targets(self):
-        """What can be built here (of refining only REFINE_TARGETS), for the picker."""
+        """What can be built here (of refining only the fuel in KG_TARGETS), for the picker."""
         out = {}
         for rid, r in self.REC.items():
             if r["kind"] == "refine" and not self.by_kg(rid): continue
             n = self.out_name(rid)
             out.setdefault(n, {"name": n, "rid": rid, "recipe": r["name"], "kind": r["kind"], "facs": list(r["facs"]),
-                               "unit": "kg" if self.by_kg(rid) else ""})
+                               "unit": "kg" if self.by_kg(rid) else "", "step": KG_TARGETS[n] if self.by_kg(rid) else 1})
         return sorted(out.values(), key=lambda x: x["name"].lower())
 
     def by_kg(self, rid):
-        """Is this recipe a refine you can queue by the kg? (Not C-Fuel from C-Fuel: that input is 'any item'.)"""
+        """Is this recipe queued by the kg? (Not C-Fuel from C-Fuel: that refine's input is 'any item'.)"""
         r = self.REC[rid]
-        return r["kind"] == "refine" and self.out_name(rid) in REFINE_TARGETS and bool(r["inputs_per_run"][0].get("type_id"))
+        return self.out_name(rid) in KG_TARGETS and (r["kind"] != "refine" or bool(r["inputs_per_run"][0].get("type_id")))
 
     def runs_for(self, rid, qty):
-        """Runs for this much of a recipe's first output (for a refine an estimate, before the ore is known)."""
+        """Runs for this much of a recipe's first output (for a refine: by the ore already previewed, else an estimate)."""
         r = self.REC[rid]; o = r["outputs_per_run"][0]
+        real = [c["out"][o["name"]][0] for (r2, _), c in list(self._ore.items()) if r2 == rid and c["out"] and c["out"].get(o["name"], (0,))[0] > 0]
+        if real: return math.ceil(qty / max(real) - 1e-9)
         crude = r["inputs_per_run"][0]["name"] == CRUDE and r["kind"] == "refine"
         return math.ceil(qty / (o["per_run"] * (CRUDE_SHARE.get(o["name"], 1) if crude else 1)))
 
@@ -332,7 +346,7 @@ class Engine:
         out = None
         for mod in sorted(mods, key=lambda m: (m in self.OFF, m in self.far)):
             self.check()
-            pv = self.call("preview_recipe", module_id=mod, recipe_id=rid, runs=1, item_ids=[str(i) for i in ids])
+            pv = self.ask("preview_recipe", module_id=mod, recipe_id=rid, runs=1, item_ids=[str(i) for i in ids])
             if isinstance(pv, dict) and pv.get("outputs"):
                 out = {o["type_name"]: (o.get("quantity") or 0, frozenset(c["name"] for c in o.get("changes") or []
                                         if c.get("kind") == "trait" and c.get("change") == "lost")) for o in pv["outputs"]}
@@ -508,7 +522,10 @@ class Engine:
             mod = next((self.FAC[ft][0] for ft in self.REC[rid]["facs"] if self.FAC.get(ft)), None)
             ok = set()
             if mod is not None:
-                full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])
+                got = self.ask("list_recipes", module_id=mod, recipe_id=rid); full = got.get("recipes")
+                if not full:      # no answer: go by what was known before, else by the material's name, and ask again next time
+                    self.say(f"{self.REC[rid]['name']}: the game didn't say which stacks qualify, going by {'the last answer' if c else 'their type'} for now")
+                    return c["ok"] if c else set(now)
                 for i2 in (full[0] if full else {}).get("inputs_per_run", []):
                     if i2.get("name") == inp["name"]: ok |= {s["item_id"] for s in i2.get("stacks", [])}
             else: ok = set(now)
@@ -634,6 +651,29 @@ class Engine:
                                  for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
             all_missing += missing
         return {"items": out, "shopping": self.shopping(all_missing, items), "t": time.time()}
+
+    def max_kg(self, rid, before=()):
+        """(kg, more, steps): the most of a by-the-kg target the ready ingredients in the hold make, after what earlier queue
+        items [(rid, qty)] take; more = with other things refined or printed for it first (steps), 0 when that adds nothing."""
+        items, have = self.read_cargo(); lots = self.make_lots(have, self.pending_of(self.read_jobs()))
+        for r, qty in before: lots = self.plan(have, {}, r, qty, lots)[2]
+        T = self.out_name(rid)
+        if self.REC[rid]["kind"] == "refine":
+            return math.floor(sum(b["runs"] * b["out"].get(T, (0,))[0] for b in self.ore_batches(rid, lots))), 0, []
+        per = self.REC[rid]["outputs_per_run"][0]["per_run"]      # printed: the most runs the plan can cover with nothing short
+        def most(ready):      # ready: from ingredients already made, refining and printing nothing else first
+            def fits(n):
+                self.check(); steps, missing, _ = self.plan(have, {}, rid, n * per, lots)
+                return not missing and not (ready and any(s[1] != rid for s in steps))
+            lo, hi = 0, 1
+            while hi * per < 9_999_999 and fits(hi): lo, hi = hi, hi * 2
+            while hi - lo > 1:
+                mid = (lo + hi) // 2
+                lo, hi = (mid, hi) if fits(mid) else (lo, mid)
+            return lo
+        now, top = most(True), most(False)
+        if top <= now: return math.floor(now * per), 0, []
+        return math.floor(now * per), math.floor(top * per), [s for s in self.merge_steps(self.plan(have, {}, rid, top * per, lots)[0]) if s[1] != rid]
 
     # ---------- building ----------
     MAX_PREVIEWS = 10      # per input: each is one light read, only when a job starts
@@ -798,7 +838,7 @@ class Engine:
                 self.prog.update(finished=True, missing=[])
                 self.say(f"DONE: {done - start_count:,.0f} kg {T_OUT} made" if kg else f"DONE: {done - start_count:.0f} x {T_OUT} built"); return True
             pend = self.pending_of(J)
-            for n in self.capped:      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
+            for n in self.capped - ({T_OUT} if kg else set()):      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
                 big = [m["quantity"] for j in J.values() if j and j.get("state") != "ready" for m in j.get("makes", []) if m["type_name"] == n]
                 if n in pend: pend[n] = max([q for q in big if q > self.cap_min[n]] or [0])
             left = goal - done - pend.get(T_OUT, 0)      # a running job already making the target counts (was: planned a 2nd Nursery)
@@ -819,7 +859,7 @@ class Engine:
                 if n <= 0: continue
                 sig = self.input_sig(rid, have)
                 if self._nocover.get(rid) == sig: continue    # refused for this exact cargo already: wait for a change
-                one = r["kind"] != "refine" and self.out_name(rid) in self.capped
+                one = r["kind"] != "refine" and self.out_name(rid) in self.capped and not (kg and rid == t_rid)      # fuel counts in any stack
                 if one:     # past the stack cap: the whole shortfall in ONE job on one facility, or a stack the game ignores
                     if n < runs or runs > max(r["facs"].values()):
                         msg = (f"{self.out_name(rid)} is in {STACK_CAP}+ stacks: waiting to make {runs} runs as one stack"
