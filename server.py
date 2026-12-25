@@ -8,6 +8,7 @@ import json, subprocess, threading, time, os, sys, glob, collections
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import engine as eng
 import updater
+from stats import StatBook
 from version import VERSION
 
 FROZEN = getattr(sys, "frozen", False)
@@ -368,18 +369,23 @@ def on_read(cargo=None, jobs=None):
     view["t"] = time.time(); view["error"] = None
 
 
-E = eng.Engine(gp.call, log, skip=settings["skip"], on_read=on_read)
+try:
+    BOOK = StatBook(os.path.join(RES, "stats-data.json"))
+except Exception as e:      # without it everything still builds, going by amount alone
+    BOOK = None; log(f"no stat data ({e}): materials are picked by amount")
+E = eng.Engine(gp.call, log, skip=settings["skip"], on_read=on_read, book=BOOK)
 work = {"running": None, "item": None, "plan": None, "shopping": None, "msg": "", "loaded": False}
 wlock = threading.Lock()
 
 
 def ensure_loaded(force=False):
     if work["loaded"] and not force: return True
+    if not work["running"]: E.stop.clear()     # a Stop (or picking a character) from before must not end this read
     E.skip = {int(s) for s in settings["skip"]}
     try:
         ok = E.load()
     except Exception as e:
-        view["error"] = str(e); return False
+        view["error"] = str(e) or f"reading the recipes ended early ({type(e).__name__})"; return False
     work["loaded"] = ok
     if not ok: view["error"] = "no industry facilities fitted (or the game isn't paired)"
     view["warn"] = POWER_OFF if ok and E.all_offline() else None
@@ -392,6 +398,11 @@ def queue_rids():
     for q in settings["queue"]:
         out.append((E.find_target(q["name"]), max(1, int(q.get("qty") or 1))))
     return out
+
+
+def queue_goals():
+    """The stats picked for each queue entry: [{stat: 1 wanted / 3 top priority}]."""
+    return [dict(q.get("goals") or {}) for q in settings["queue"]]
 
 
 def progress():
@@ -444,7 +455,7 @@ def run(kind, fn):
 
 def do_plan():
     if not ensure_loaded(): raise RuntimeError(view["error"])
-    P = E.plan_queue(queue_rids()); E.progs = {}
+    P = E.plan_queue(queue_rids(), queue_goals()); E.progs = {}
     work["plan"], work["shopping"] = P, P["shopping"]
     log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
 
@@ -469,11 +480,11 @@ def do_max(i, name):
 def do_build():
     if not ensure_loaded(force=True): raise RuntimeError(view["error"])     # fresh: the ship may have powered up
     if E.all_offline(): raise RuntimeError(POWER_OFF)
-    q = queue_rids()
+    q, goals = queue_rids(), queue_goals()
     if not q: log("the queue is empty"); return {"text": "the queue is empty", "cls": "bad"}
-    P = E.plan_queue(q)        # the Plan tab's checklist for this build, against the hold as it is now
+    P = E.plan_queue(q, goals)        # the Plan tab's checklist for this build, against the hold as it is now
     E.progs = {}; work["plan"], work["shopping"] = P, P["shopping"]
-    done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n))
+    done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n), goals=goals)
     if E.last_shopping: work["shopping"] = E.last_shopping
     if done:   # take finished items off the queue
         settings["queue"] = settings["queue"][done:]; save_settings()
@@ -581,7 +592,11 @@ class H(BaseHTTPRequestHandler):
             q = []
             for x in (req.get("queue") or [])[:50]:
                 n = str(x.get("name") or "").strip()
-                if n: q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.KG_TARGETS else 9999, int(x.get("qty") or 1)))})
+                if not n: continue
+                q.append({"name": n, "qty": max(1, min(9_999_999 if n in eng.KG_TARGETS else 9999, int(x.get("qty") or 1)))})
+                g = x.get("goals") if isinstance(x.get("goals"), dict) else {}
+                g = {str(k)[:80]: 3 if v == 3 else 1 for k, v in list(g.items())[:20] if v in (1, 3)}
+                if g: q[-1]["goals"] = g
             settings["queue"] = q; save_settings()
             if work["running"] != "build": work["plan"] = None     # a running build keeps its checklist
             r = {"queue": q}

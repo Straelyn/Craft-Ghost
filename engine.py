@@ -86,7 +86,7 @@ def out_of_reach(r):
 
 
 class Engine:
-    def __init__(self, call, log=print, skip=(), on_read=None):
+    def __init__(self, call, log=print, skip=(), on_read=None, book=None):
         self.call, self.log = call, log
         self.skip = {int(s) for s in skip}          # facilities left alone (something parked in them)
         self.on_read = on_read or (lambda **kw: None)   # the app shows the engine's own reads (no extra polling)
@@ -107,6 +107,10 @@ class Engine:
         self._job_lost = {}   # facility -> (recipe, {material: traits it comes out without}) for refines started here
         self._pend_lost = []  # the same for the jobs running now: [(material, amount, traits missing)]
         self.want_ore = {}    # refine recipe -> ore stack ids the last plan chose, in order
+        self.statbook = book  # stats.StatBook: what each material does to a finished item's stats (None: go by amount alone)
+        self.goal = (None, {})      # (item being planned or built, {stat: weight} picked for it; none picked = all count the same)
+        self.want_type = {}   # (recipe, input name) -> the material the last plan chose for it, where that changes the item's stats
+        self.better = []      # better materials than the ones the last plan uses (the Plan tab warns about them)
         self.items = []
         self.progs = {}       # queue index -> live progress of that item's steps (see new_prog), for the Plan tab
         self.prog = self.new_prog()
@@ -191,6 +195,9 @@ class Engine:
         for rid, r in self.REC.items():
             for o in r["outputs_per_run"]:
                 self.MAKES.setdefault(o["name"], []).append((rid, o["per_run"]))
+        if self.statbook:      # follow the same recipes the planner uses
+            self.statbook.use({n: max(o, key=lambda x: x[1])[0] for n, o in
+                               ((n, [x for x in v if self.REC[x[0]]["kind"] != "refine"]) for n, v in self.MAKES.items()) if o})
         return bool(self.FAC)
 
     def all_offline(self):
@@ -210,6 +217,7 @@ class Engine:
             if r["kind"] == "refine" and not self.by_kg(rid): continue
             n = self.out_name(rid)
             out.setdefault(n, {"name": n, "rid": rid, "recipe": r["name"], "kind": r["kind"], "facs": list(r["facs"]),
+                               "stats": self.statbook.stats(n) if self.statbook and r["kind"] != "refine" else [],
                                "unit": "kg" if self.by_kg(rid) else "", "step": KG_TARGETS[n] if self.by_kg(rid) else 1})
         return sorted(out.values(), key=lambda x: x["name"].lower())
 
@@ -398,7 +406,9 @@ class Engine:
         lots = self.make_lots(have, pending) if avail is None else copy.deepcopy(avail)
         steps, missing = [], []
         self.plan_used = used = {}      # what the plan takes from the hold (and pending jobs), for the Plan tab
-        self.want_ore = {}
+        self.want_ore, self.want_type, self.better = {}, {}, []
+        item, goals = self.out_name(t_rid), self.goal[1]
+        picks = {}      # the materials chosen so far, for the stat formulas
 
         def draw(ls, q):
             """Take up to q out of these lots, biggest first; returns what is still short."""
@@ -435,7 +445,19 @@ class Engine:
             good = {n: [l for l in lots.get(n, []) if fits(l)] for n in quals}
             have_t = {n: sum(l["q"] for l in good[n]) for n in quals}
             best = max(quals, key=lambda n: have_t[n])
-            if have_t[best] >= q - 1e-6: draw(good[best], q); return
+            slot = self.statbook.slot(rid, inp.get("index"), {o["name"] for o in REC[rid]["outputs_per_run"]}) if self.statbook else None
+            Q = {}      # {material: how good it makes the item}, only where the material changes a wanted stat
+            if slot:
+                sid = self.statbook.sid      # a material that only qualifies as a rare roll counts when you have such a stack
+                Q = self.statbook.rank(item, goals, rid, slot, [n for n in quals if have_t[n] > 1e-6 or n in sid and self.statbook.usual(sid[n], slot)], picks)
+            def chose(T):
+                if not Q: return
+                self.want_type.setdefault((rid, inp["name"]), T)
+                if T in sid: picks.setdefault(f"{rid}:{slot['i']}", sid[T])
+            top = max(Q.values(), default=0)
+            fine = lambda n: not Q or Q.get(n, -9) >= top - 0.005      # within half a percent of the best is as good
+            held = [n for n in quals if have_t[n] >= q - 1e-6 and fine(n)]
+            if held: T = max(held, key=lambda n: have_t[n]); chose(T); draw(good[T], q); return
             ref, batches = {}, {}      # type -> refines listing it (best expected yield first); refine -> ore in the hold
             for r_id, r in REC.items():
                 ore = r["inputs_per_run"][0]
@@ -465,7 +487,18 @@ class Engine:
                 # units of ore, with pocket ores and salvage weighted as harder to find than rocks you can see
                 hard = lambda ore: 1 if ore == CRUDE or ROCKS.get(ore, POCKET) != POCKET else 5 if ore in ROCKS else 50
                 return min((hard(ore) * short / y for y, _, ore in ref.get(n, [])), default=1e15 + short)
-            T = min(quals, key=lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, cost(n), -have_t[n]))
+            level = lambda n: -round(Q.get(n, -9) / 0.005) if Q else 0      # better materials first, in half-percent steps
+            order = lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, cost(n), -have_t[n])
+            ready = [n for n in quals if trials[n][0] <= 1e-6]
+            can_get = [n for n in quals if ref.get(n) or n in printed]
+            if ready: T = min(ready, key=lambda n: (level(n),) + order(n))      # what you carry covers it: the best of those
+            elif goals and Q and can_get: T = min(can_get, key=lambda n: (level(n),) + order(n))    # to mine anyway: what the picked stats want
+            else: T = min(quals, key=order)
+            chose(T)
+            up = [n for n in Q if n != T and n in can_get + ready and Q[n] > Q.get(T, -9) + 0.01]
+            if up and T in Q:
+                B = min(up, key=lambda n: (level(n),) + order(n))
+                self.note_better(item, rid, slot, inp, T, B, q, have_t[B], trials[B][0], ref.get(B, []), picks)
             short, st = trials[T]
             lacking = sum(l["q"] for l in lots.get(T, []) if not fits(l))
             dud = sum(b["runs"] for _, r_id, _ in ref.get(T, []) for b in batches[r_id] if T in b["out"] and b["out"][T][1] & traits)
@@ -547,7 +580,9 @@ class Engine:
             if inp.get("type_id"): h = have.get(inp["name"], 0)
             else:      # one type per job, and only the stacks the recipe lists
                 el = self.eligible(rid, inp)
-                h = max([min(have.get(t["type_name"], 0), el.get(t["type_name"], 0)) for t in inp.get("qualifying_types", [])] or [0])
+                by = {t["type_name"]: min(have.get(t["type_name"], 0), el.get(t["type_name"], 0)) for t in inp.get("qualifying_types", [])}
+                w = self.want_type.get((rid, inp["name"]))      # the plan chose a material for its stats: wait for that one
+                h = by.get(w, 0) if w else max(by.values(), default=0)      # (still refining, or to be mined), never settle for another
             n = min(n, int(h // inp["per_run"]) if inp["per_run"] > 0 else n)
         return n
 
@@ -564,9 +599,10 @@ class Engine:
         for inp in self.REC[rid]["inputs_per_run"]:
             q, ok = inp["per_run"] * k, None
             if inp.get("type_id"): t = inp["name"]
-            else:      # one type per job: it came out of the accepted type with the most
+            else:      # one type per job: the one the plan chose if it covers the job, else the accepted type with the most
                 el, ok = self.eligible(rid, inp), self.eligible_ids(rid, inp)
-                t = max(el, key=el.get, default=None)
+                w = self.want_type.get((rid, inp["name"]))
+                t = w if el.get(w, 0) >= q - 1e-6 else max(el, key=el.get, default=None)
             if not t: continue
             have[t] = have.get(t, 0) - q
             for i in sorted((i for i in self.items if i["type_name"] == t and (ok is None or i["item_id"] in ok)), key=lambda i: -i["quantity"]):
@@ -585,6 +621,22 @@ class Engine:
                 n = m["type_name"]; p[n] = p.get(n, 0) + m["quantity"]
                 if rid == j.get("recipe_id") and lost.get(n): self._pend_lost.append((n, m["quantity"], lost[n]))
         return p
+
+    def note_better(self, item, rid, slot, inp, T, B, q, have, short, ref, picks):
+        """Remember that material B would make a better item than T, the one the plan uses for this input."""
+        old = next((b for b in self.better if b["key"] == (rid, inp["name"]) and b["use"] == T and b["better"] == B), None)
+        if old:      # the same recipe planned in two places: one warning (the second place finds what was held used up or not, so add up)
+            old["need"] += q; old["short"] += short; return
+        self.better.append({"key": (rid, inp["name"]), "part": self.REC[rid]["name"], "input": re.sub(r"^Any item carrying\s*[·:]\s*", "", inp["name"]),
+                            "use": T, "better": B, "need": q, "have": have, "short": short,
+                            "stats": self.statbook.compare(item, rid, slot, T, B, picks), "ref": [(y, r, ore, B, "") for y, r, ore in ref]})
+
+    def better_view(self):
+        """The last plan's warnings for the page: with the ore for what is short of the better material."""
+        return [dict({k: v for k, v in b.items() if k not in ("key", "ref")},
+                     ores=[{"ore": o["ore"], "units": o["units"], "rocks": o["rocks"], "m3": o["m3"], "alts": o["alts"]} for o in
+                           self.shopping([(b["better"], b["short"], "", b["ref"])], self.items)["ores"]] if b["ref"] and b["short"] > 1e-6 else [])
+                for b in self.better]
 
     # ---------- shopping list ----------
     def unit_m3(self, ore, items):
@@ -637,16 +689,19 @@ class Engine:
         return {"ores": picks, "cant": [{"what": w, "short": sh} for w, sh, _ in cant]}
 
     # ---------- plan a whole queue against one cargo ----------
-    def plan_queue(self, queue):
-        """queue = [(rid, qty)]. Earlier items use things up first; the shopping list covers what is left short."""
+    def plan_queue(self, queue, goals=None):
+        """queue = [(rid, qty)]. Earlier items use things up first; the shopping list covers what is left short.
+        goals = one {stat: weight} per item: the stats picked for it."""
         items, have = self.read_cargo(); J = self.read_jobs()
         avail, all_missing, out = None, [], []
-        for rid, qty in queue:
+        for n, (rid, qty) in enumerate(queue):
+            self.goal = (self.out_name(rid), goals[n] if goals else {})
             steps, missing, avail = self.plan(have, self.pending_of(J), rid, qty, avail)
             out.append({"rid": rid, "qty": qty, "unit": "kg" if self.by_kg(rid) else "", "name": self.out_name(rid), "recipe": self.REC[rid]["name"],
                         "steps": [{"rid": r, "depth": d, "kind": self.REC[r]["kind"], "name": self.REC[r]["name"], "runs": n,
                                    "facs": list(self.REC[r]["facs"])} for d, r, n in self.merge_steps(steps)],
                         "missing": [{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing],
+                        "goals": dict(self.goal[1]), "better": self.better_view(), "judged": bool(self.want_type),
                         "have": [{"name": n, "use": u, "hold": self.last_have.get(n, 0)}
                                  for n, u in sorted(self.plan_used.items(), key=lambda kv: kv[0].lower())]})
             all_missing += missing
@@ -655,6 +710,7 @@ class Engine:
     def max_kg(self, rid, before=()):
         """(kg, more, steps): the most of a by-the-kg target the ready ingredients in the hold make, after what earlier queue
         items [(rid, qty)] take; more = with other things refined or printed for it first (steps), 0 when that adds nothing."""
+        self.goal = (self.out_name(rid), {})
         items, have = self.read_cargo(); lots = self.make_lots(have, self.pending_of(self.read_jobs()))
         for r, qty in before: lots = self.plan(have, {}, r, qty, lots)[2]
         T = self.out_name(rid)
@@ -689,10 +745,29 @@ class Engine:
                 if m: out[(o.get("type_name"), c.get("name"))] = (float(m.group(0).replace(",", "")), c.get("better"))
         return out
 
+    def judge(self, rid, cands):
+        """How good the finished item gets with each candidate's preview, as {id(stats): score}; None when that can't be told.
+        The game marks a finished module's stats better or worse, but not a part's numbers, so those go through the formulas."""
+        item, goals = self.goal
+        if not item: return None
+        if rid is not None and self.out_name(rid) == item:      # the item itself: only the picked stats count, if the game lists any of them
+            got = {k[1] for _, _, st in cands for k in st if k[0] == item}
+            w = {n: v for n, v in goals.items() if n in got}
+            if w: return {id(st): sum(v * st.get((item, n), (0,))[0] / (max(abs(c[2].get((item, n), (0,))[0]) for c in cands) or 1)
+                                      * (-1 if self.lower_is_better(item, n) else 1) for n, v in w.items()) for _, _, st in cands}
+        if not self.statbook: return None
+        part = self.out_name(rid)
+        sc = {id(st): self.statbook.score_part(item, goals, part, {n: a for (o, n), (a, _) in st.items() if o == part}) for _, _, st in cands}
+        return sc if max(sc.values()) - min(sc.values()) > 1e-9 else None
+
+    def lower_is_better(self, item, stat):
+        return any(s["name"] == stat and s["lower"] for s in self.statbook.stats(item)) if self.statbook else False
+
     @staticmethod
-    def rank(cands):
+    def rank(cands, judged=None):
         """cands = [(label, ids, stats)]. Each stat is scaled 0..1 across the candidates, the right way round
         (the game marks a change better or worse), and summed; the best total wins."""
+        if judged: return max(cands, key=lambda c: judged[id(c[2])]), lambda st: judged[id(st)]
         keys = {k for _, _, st in cands for k in st}
         dirs = {}
         for k in keys:
@@ -750,6 +825,10 @@ class Engine:
             kinds = {inp["name"]} if inp.get("type_id") else {t["type_name"] for t in inp.get("qualifying_types", [])}
             inps.append(dict(inp, stacks=[x for x in inp.get("stacks", []) if x.get("type_name") not in claimed]))
             claimed |= kinds
+        for x in inps:      # the material the plan chose for this input, when it covers the job
+            w = self.want_type.get((rid, x["name"]))
+            mine = [i for i in x["stacks"] if i.get("type_name") == w]
+            if w and sum(sorted((i["quantity"] for i in mine), reverse=True)[:STACK_CAP]) >= x["per_run"] * runs - 1e-9: x["stacks"] = mine
         inps = [x for x in inps if x["stacks"]]
         for i, inp in enumerate(inps):
             stacks = sorted(inp.get("stacks", []), key=lambda s: -s["quantity"])
@@ -779,7 +858,7 @@ class Engine:
             if not cands: pick += base; continue      # no preview worked: still name stacks that cover the job
             if len(cands) == 1 or all(c[2] == cands[0][2] for c in cands):
                 pick += cands[0][1]; continue      # all the same: take the first (biggest) and move on
-            (grp, ids, st), score = self.rank(cands)
+            (grp, ids, st), score = self.rank(cands, self.judge(rid, cands))
             worst = min(cands, key=lambda c: score(c[2]))
             num = lambda v: f"{v:+,.0f}" if abs(v) >= 100 else f"{v:+.4g}"
             diff = "; ".join(f"{k[1]} {num(st.get(k, (0,))[0])} vs {num(worst[2].get(k, (0,))[0])}"
@@ -927,12 +1006,14 @@ class Engine:
             left = [j.get("seconds_left") or ROUND_S for j in J.values() if j and j.get("state") != "ready"]
             self.wait(max(5, min(ROUND_S, (min(left) + 2) if left else ROUND_S)))
 
-    def run_queue(self, queue, minutes=240, keep=False, on_item=None):
+    def run_queue(self, queue, minutes=240, keep=False, on_item=None, goals=None):
         """queue = [(rid, qty)], built in order; stops at the first one that gets stuck. Returns how many finished."""
         self.last_shopping = None; self.progs = {}
         self.far, self.far_job, self._collect_msg = set(), set(), {}      # each run gives them another chance
         for n, (rid, qty) in enumerate(queue):
             self.prog = self.progs[n] = self.new_prog()
+            self.goal = (self.out_name(rid), goals[n] if goals else {})
+            if self.goal[1]: self.say(f"stats wanted for {self.goal[0]}: " + ", ".join(k + (" (top)" if v > 1 else "") for k, v in self.goal[1].items()))
             if on_item: on_item(n)
             if len(queue) > 1: self.say(f"===== queue {n + 1}/{len(queue)}: {qty}{' kg' if self.by_kg(rid) else ' x'} {self.out_name(rid)} =====")
             if not self.build(rid, qty, minutes, keep):

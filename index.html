@@ -94,6 +94,16 @@
   .q .qty{min-width:24px;text-align:center;font-variant-numeric:tabular-nums;color:var(--amber-pale)}
   .q input.qty{width:68px;flex:none;background:#030506;border:1px solid #5ad8d355;color:var(--amber-pale);font:inherit;padding:1px 4px;text-align:right;appearance:textfield;-moz-appearance:textfield}
   .q input.qty::-webkit-inner-spin-button{appearance:none}
+  .btn.st{padding:3px 6px;font-size:10px;letter-spacing:.06em;color:var(--silver);border-color:#5f7c7940;flex:none}
+  .btn.st.set{color:var(--amber-pale);border-color:#f2b45c88} .btn.st.open{color:var(--hi);border-color:#5ad8d3aa}
+  .want{padding:2px 0 8px 22px;border-bottom:1px solid var(--line)}
+  .want .chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
+  .want button{background:var(--panel);color:var(--silver);border:1px solid #5f7c7960;padding:4px 7px;font:11px/1.2 var(--data);cursor:pointer}
+  .want button:hover{color:var(--hi);border-color:#5ad8d3aa}
+  .want button.w1{color:var(--hi);border-color:var(--cyan);background:#0f2020}
+  .want button.w3{color:var(--amber-pale);border-color:var(--amber);background:#2a1f0f}
+  .better{margin:7px 0 2px;padding:6px 8px;border:1px solid #f2b45c55;border-left:3px solid var(--warn);background:#f2b45c0a}
+  .better b{color:var(--title);font-weight:600} .better .warn{font-weight:600}
   .q.bad .nm{color:var(--bad);text-decoration:underline dotted}
   .empty{color:var(--dim);padding:8px 0}
   .acts{padding:10px 11px;border-top:1px solid #5ad8d333;display:flex;flex-direction:column;gap:7px;background:#03050699}
@@ -231,7 +241,7 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const fmt = (n, d=0) => Number(n).toLocaleString('en-US', {maximumFractionDigits:d, minimumFractionDigits:d});
 const tons = kg => kg >= 1000 ? fmt(kg/1000, 1) + ' t' : fmt(kg) ;
-let S = null, prevRun = null, targets = [], tab = 'shop', queue = [], qDirty = 0;
+let S = null, prevRun = null, targets = [], tab = 'shop', queue = [], qDirty = 0, openQ = -1, replan = 0;
 
 async function act(body){
   try{ return await (await fetch('/act', {method:'POST', body:JSON.stringify(body)})).json(); }
@@ -265,6 +275,14 @@ $('find').onblur = () => { $('picks').hidden = true; };
 $('find').onfocus = drawPicks;
 
 // ---------- queue ----------
+const statsOf = name => (targets.find(t => t.name === name) || {}).stats || [];
+function wantHTML(q, i){      // which stats this item should be good at
+  const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
+  const g = q.goals || {};
+  return `<div class="want" data-i="${i}"><div class="chips">${st.map(x => { const w = g[x.name] || 0;
+    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then top priority, then off">${w === 3 ? '★ ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
+    <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = top priority.' : 'None picked: all count the same. Click the ones you want, twice for top priority.'}</span></div>`;
+}
 const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg',
   stepOf = name => (targets.find(t => t.name === name) || {}).step || 1;   // fuel is queued by the kg
 function addQ(name){
@@ -290,13 +308,22 @@ function drawQ(){
     <div class="q ${i === cur ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
       <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
       <button class="btn ic" data-a="dn" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg less' : 'One fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span><button class="btn sm" data-a="mx" title="As much as what you carry can make">Max</button>` : `<span class="qty">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg more' : 'One more'}">+</button>
-      <button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
-      <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${progHTML(i)}`).join('')
+      ${statsOf(q.name).length ? `<button class="btn st ${Object.keys(q.goals || {}).length ? 'set' : ''} ${i === openQ ? 'open' : ''}" data-a="st" title="Pick which stats matter: ${esc(Object.keys(q.goals || {}).join(', ') || 'all count the same now')}">Stats${Object.keys(q.goals || {}).length ? ' ' + Object.keys(q.goals).length : ''}</button>` : ''}<button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
+      <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${wantHTML(q, i)}${progHTML(i)}`).join('')
     : '<div class="empty">Empty. Pick something above to build.</div>');
 }
 $('queue').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.stat){      // off -> wanted -> top priority -> off
+    const q = queue[+b.closest('.want').dataset.i], g = {...(q.goals || {})}, n = b.dataset.stat;
+    if (!g[n]) g[n] = 1; else if (g[n] === 1) g[n] = 3; else delete g[n];
+    q.goals = g; saveQ();
+    if (S && (S.plan || S.shopping || replan)){ clearTimeout(replan); replan = setTimeout(replanNow, 1200); msg('updating the plan and shopping list…'); }
+    return;
+  }
   const i = +b.closest('.q').dataset.i, a = b.dataset.a;
+  if (a === 'st') { openQ = openQ === i ? -1 : i; drawQ(); return; }
+  if (['rm', 'mu', 'md'].includes(a) || a === 'dn' && queue[i].qty <= stepOf(queue[i].name)) openQ = -1;
   if (a === 'mx') { act({cmd:'max', i, name:queue[i].name}).then(r => r.code ? msg(r.message || r.code, 'bad') : (async () => { msg('checking your hold…');
     for (let n = 0; n < 60; n++){ await new Promise(r => setTimeout(r, 700)); await poll(); if (S && S.running !== 'max'){ if (S.last) msg(S.last.text, S.last.cls); return; } } })()); return; }
   const one = stepOf(queue[i].name);
@@ -309,7 +336,13 @@ $('queue').onclick = e => {
 };
 $('queue').addEventListener('change', e => { const x = e.target; if (!x.matches('input.qty')) return;
   queue[+x.closest('.q').dataset.i].qty = Math.max(1, Math.round(+x.value) || 1); x.blur(); saveQ(); });
-$('qclear').onclick = () => { queue = []; saveQ(); };
+$('qclear').onclick = () => { queue = []; openQ = -1; saveQ(); };
+async function replanNow(){      // a stat was changed after planning: plan again, so both tabs follow it
+  replan = 0;
+  if (S && S.running === 'plan') { replan = setTimeout(replanNow, 1000); return; }
+  if (S && S.running) return msg('the new stats count from the next build');
+  const r = await act({cmd:'plan'}); if (r.code) msg(r.message, 'bad');
+}
 
 // ---------- actions ----------
 $('planb').onclick = async () => { const r = await act({cmd:'plan'}); if (r.code) msg(r.message, 'bad'); else { msg('planning…'); tab = 'shop'; drawTabs(); } };
@@ -341,13 +374,28 @@ function drawTabs(){
 function shopHTML(){
   const sh = S.shopping;
   if (!sh) return `<div class="note">Press <b>Plan</b> to see what the queue needs. It counts what you already carry first (earlier items in the queue use things up first), then lists the fewest ores that cover what's still short, and which rocks hold them.</div>`;
-  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: you carry enough for the whole queue.</div>`;
+  if (!sh.ores.length && !sh.cant.length) return `<div class="ok" style="margin:6px 0">Nothing to mine: you carry enough for the whole queue.</div>` + upgradesHTML();
   let h = `<table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>Covers</th></tr>`;
   for (const o of sh.ores) h += `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td>
     <td>${esc(o.rocks)}${o.note ? `<div class="alts">${esc(o.note)}</div>` : ''}</td><td class="covers">${o.covers.map(c => esc(c.what) + ' <span class="acc">' + tons(c.short) + '</span>').join('<br>')}
     ${o.alts.length ? `<div class="alts">or instead: ${o.alts.map(a => esc(a.ore) + ' ~' + fmt(a.units)).join(', ')}</div>` : ''}</td></tr>`;
   for (const c of sh.cant) h += `<tr><td class="r bad">${fmt(c.what ? c.short : 0)}</td><td class="bad">${esc(c.what)}</td><td></td><td colspan="2" class="warn">no recipe on this ship: get it elsewhere</td></tr>`;
-  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>`;
+  return h + `</table><div class="note">After what you carry${S.plan ? ', planned ' + new Date(S.plan.t*1000).toLocaleTimeString() : ''}.</div>` + upgradesHTML();
+}
+const gainHTML = b => b.stats.slice(0, 4).map(s => `<span class="${s.good ? 'ok' : 'bad'}">${s.pct > 0 ? '+' : '−'}${fmt(Math.abs(s.pct), Math.abs(s.pct) < 10 ? 1 : 0)}% ${esc(s.name)}</span>`).join(', ');
+const kgs = n => n >= 1000 ? fmt(n / 1000, 1) + ' t' : fmt(n, n < 10 ? 2 : 0) + ' kg';
+function upgradesHTML(){      // ore for better materials than the plan uses: optional, so apart from what is missing
+  const up = S.plan ? S.plan.items.flatMap(it => (it.better || []).flatMap(b => (b.ores || []).map(o => ({it, b, o})))) : [];
+  if (!up.length) return '';
+  return `<div class="sub">Optional: for better stats</div><table><tr><th class="r">Units</th><th>Ore</th><th class="r">≈ m³</th><th>Found in</th><th>For</th></tr>` + up.map(({it, b, o}) =>
+    `<tr><td class="r ore">${fmt(o.units)}</td><td class="ore">${esc(o.ore)}</td><td class="r">${o.m3 ? fmt(o.m3) : '–'}</td><td>${esc(o.rocks)}</td>
+    <td>${kgs(b.short)} ${esc(b.better)} for ${esc(b.part)}<div class="alts">${esc(it.name)}: ${gainHTML(b)}</div>${o.alts.length ? `<div class="alts">or instead: ${o.alts.map(a => esc(a.ore) + ' ~' + fmt(a.units)).join(', ')}</div>` : ''}</td></tr>`).join('') + '</table>';
+}
+function betterHTML(it){
+  const g = Object.keys(it.goals || {}), by = g.length ? 'for ' + g.map(esc).join(', ') : 'with every stat counted the same';
+  if (!(it.better || []).length) return it.judged ? `<div class="note ok" style="margin:5px 0 0">Best materials in use ${by}.</div>` : '';
+  return it.better.map(b => `<div class="better"><span class="warn">Better material:</span> <b>${esc(b.better)}</b> instead of ${esc(b.use)} in ${esc(b.part)} (${esc(b.input)})
+    <div>${gainHTML(b)}</div><div class="alts">It takes ${kgs(b.need)}: you have ${b.have < 0.01 ? 'none' : kgs(b.have)}${b.need - b.have - b.short > 1 ? `, refining what you carry gives ${kgs(b.need - b.have - b.short)}` : ''}, ${kgs(b.short)} short.${b.ores.length ? ' Get ' + b.ores.map(o => `~${fmt(o.units)} ${esc(o.ore)} (${esc(o.rocks)})`).join(', ') + ', then plan again.' : ''}</div></div>`).join('');
 }
 function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
@@ -357,6 +405,7 @@ function planHTML(){
       <span class="cnt">${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
     ${it.steps.map(stepHTML).join('')}
     ${fin ? '' : it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('') || '<div class="note ok" style="margin:5px 0 0">Nothing missing.</div>'}
+    ${fin ? '' : betterHTML(it)}
     ${(it.have || []).length ? `<div class="sub">From the hold when planned</div>` + it.have.map(h => `<div class="step"><span class="nm">${esc(h.name)}</span><span class="f"></span><span class="st">${fmt(h.use, 1)} of ${fmt(h.hold, 1)}${h.use > h.hold + 1e-6 ? ' + jobs' : ''}</span></div>`).join('') : ''}</div>`; }).join('');
 }
 function stepHTML(s){
@@ -434,10 +483,11 @@ async function poll(){
   $('refuelb').disabled = !!run;
   document.querySelectorAll('#keep button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === !!S.keep));
   document.querySelectorAll('#mins button').forEach(b => b.classList.toggle('on', +b.dataset.v === +S.minutes));
-  if (Date.now() - qDirty > 3000) queue = S.queue;
+  if (Date.now() - qDirty > 3000) queue = S.queue; if (openQ >= queue.length) openQ = -1;
   $('c-shop').textContent = S.shopping ? (S.shopping.ores.length + S.shopping.cant.length || '✓') : '';
   const steps = S.plan ? S.plan.items.flatMap(i => i.steps) : [];
-  $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length : '';
+  const nb = S.plan ? S.plan.items.reduce((n, i) => n + (i.better || []).length, 0) : 0;
+  $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length + (nb ? ' ⚠' + nb : '') : '';
   $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
   if (!targets.length && S.loaded) loadTargets();
   drawQ(); drawTabs();
