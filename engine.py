@@ -137,17 +137,32 @@ class Engine:
         self.items = []
         self.progs = {}       # queue index -> live progress of that item's steps (see new_prog), for the Plan tab
         self.prog = self.new_prog()
+        self.queue, self.goals, self.at = [], None, 0      # what run_queue is building, and which item is the current one
+        self.room, self.no_ahead = (0, 0), False           # hold (free, capacity) m3; no work ahead after the hold ran full
+        self.only = None      # {stack id: amount} pick_best may use when it works ahead (the rest is kept for earlier items)
 
     # ---------- what each plan step has done so far (the Plan tab checks steps off from this) ----------
     @staticmethod
     def new_prog():
         """done/left: {recipe: runs}; jobs: {facility: (recipe, runs)} started here and not collected yet.
         left is None until the first round has planned against the real hold; missing is that round's shortfall."""
-        return {"done": {}, "left": None, "jobs": {}, "missing": None, "finished": False}
+        return {"done": {}, "left": None, "jobs": {}, "missing": None, "finished": False, "early": 0}
 
-    def step_ended(self, mod):
-        job = self.prog["jobs"].pop(mod, None)
-        if job: self.prog["done"][job[0]] = self.prog["done"].get(job[0], 0) + job[1]
+    def owner(self, mod):
+        """The queue item whose job runs in this facility (later items get jobs too, see ahead), else the current one."""
+        return next((p for p in self.progs.values() if mod in p["jobs"]), self.prog)
+
+    def amount(self, mod_job, rid, k):
+        """How much of a recipe's first output a job makes: what the game says, else runs x the listed amount."""
+        n = self.out_name(rid)
+        return sum(m["quantity"] for m in (mod_job or {}).get("makes", []) if m["type_name"] == n) or k * self.REC[rid]["outputs_per_run"][0]["per_run"]
+
+    def step_ended(self, mod, j=None):
+        p = self.owner(mod); job = p["jobs"].pop(mod, None)
+        if not job: return
+        p["done"][job[0]] = p["done"].get(job[0], 0) + job[1]
+        n = next((n for n, q in self.progs.items() if q is p), None)
+        if p is not self.prog and n is not None and job[0] == self.queue[n][0]: p["early"] += self.amount(j, *job)      # a later item's own product
 
     @staticmethod
     def merge_steps(steps):
@@ -219,12 +234,18 @@ class Engine:
         for rid, r in REC.items():
             for o in r["outputs_per_run"]:
                 MAKES.setdefault(o["name"], []).append((rid, o["per_run"]))
+        if set(NAMES) != set(self.NAMES): self._elig, self._ore = {}, {}      # other facilities: ask again which stacks qualify
         self.FAC, self.REC, self.MAKES, self.NAMES, self.OFF = FAC, REC, MAKES, NAMES, OFF
         self.rev = f"{len(REC)}:{zlib.crc32(repr(sorted((k, sorted(r['facs'])) for k, r in REC.items())).encode())}"   # changes when the list does
         if self.statbook:      # follow the same recipes the planner uses
             self.statbook.use({n: max(o, key=lambda x: x[1])[0] for n, o in
                                ((n, [x for x in v if self.REC[x[0]]["kind"] != "refine"]) for n, v in self.MAKES.items()) if o})
         return bool(self.FAC)
+
+    def moved(self):
+        """True when the ship's facilities are not the ones load() read: another ship boarded, Sections merged or detached."""
+        mods = self.ask("list_modules").get("modules")
+        return mods is not None and {m["module_id"] for m in mods if m["type_name"] in FAC_TYPES} != set(self.NAMES)
 
     def all_offline(self):
         """True when every facility the engine would use is offline (the ship is powered off)."""
@@ -297,6 +318,7 @@ class Engine:
         self.cap_min = {n: sorted(qs[n], reverse=True)[STACK_CAP - 1] for n in self.capped}   # the smallest stack that counts
         self.plan_have = dict(have, **{n: sum(sorted(qs[n], reverse=True)[:STACK_CAP - 1]) for n in self.capped})
         cs = c.get("containers", [])
+        self.room = (sum(x.get("free", 0) for x in cs), sum(x.get("capacity", 0) for x in cs))
         self.on_read(cargo={"free": sum(x.get("free", 0) for x in cs), "capacity": sum(x.get("capacity", 0) for x in cs)})
         return items, have
 
@@ -332,7 +354,8 @@ class Engine:
                      "Leaving it alone for this build (the job stays in it)")
         elif "DestinationFull" in s:
             m = re.search(r"""["']required["']\s*:\s*([\d.]+)""", s)   # m3 the game says it needs
-            self.dump_leftovers(items, steps(), float(m.group(1)) if m else 50, keep)
+            self.no_ahead = True      # finish the current item before making more for later ones
+            mine = steps(); self.dump_leftovers(items, mine, float(m.group(1)) if m else 50, keep, self.later_steps(items))
         else:
             msg = tidy(r.get("message") or r.get("code"))
             if self._collect_msg.get(mod) != msg: self.say(f"{self.NAMES.get(mod, 'facility')}: collect refused: {msg}")
@@ -518,7 +541,11 @@ class Engine:
             order = lambda n: (trials[n][0] > 1e-6 and n not in printed, trials[n][0] > 1e-6, cost(n), -have_t[n])
             ready = [n for n in quals if trials[n][0] <= 1e-6]
             can_get = [n for n in quals if ref.get(n) or n in printed]
-            if ready: T = min(ready, key=lambda n: (level(n),) + order(n))      # what you carry covers it: the best of those
+            star = {s: v for s, v in goals.items() if v >= 3}      # a top priority stat is a must: the best material that can be mined, carried or not
+            must = [n for n in quals if n in Q and (n in ready or n in printed or any(ore_tier(ore) for _, _, ore in ref.get(n, [])))] \
+                if star and Q and self.statbook.rank(item, star, rid, slot, list(Q), picks) else []
+            if must: T = min(must, key=lambda n: (level(n),) + order(n))
+            elif ready: T = min(ready, key=lambda n: (level(n),) + order(n))      # what you carry covers it: the best of those
             elif goals and Q and can_get: T = min(can_get, key=lambda n: (level(n),) + order(n))    # to mine anyway: what the picked stats want
             else: T = min(quals, key=order)
             chose(T)
@@ -859,6 +886,9 @@ class Engine:
         that can cover the job alone, and when none can, the best ones topped up with the biggest; specific parts
         (a Thruster Chamber stack rolls its own stats too) as well as 'any item carrying' materials."""
         full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])[0]; pick = []
+        if self.only is not None:
+            for inp in full.get("inputs_per_run", []):
+                inp["stacks"] = [dict(x, quantity=min(x["quantity"], self.only[x["item_id"]])) for x in inp.get("stacks", []) if self.only.get(x["item_id"], 0) > 1e-6]
         if full.get("kind") == "refine":   # ore: just feed the biggest stacks
             want = self.want_ore.get(rid) or []      # the stacks the plan chose: others may give it without a needed trait
             for inp in full.get("inputs_per_run", []):
@@ -936,10 +966,10 @@ class Engine:
             pick += ids
         return list(dict.fromkeys(pick))
 
-    def dump_leftovers(self, items, steps, force_m3, keep):
+    def dump_leftovers(self, items, steps, force_m3, keep, later=()):
         if keep: self.say("hold full and Keep leftovers is on: waiting for room"); return
         needed, keep_ids = set(), set()
-        for _, rid, runs in steps:
+        for _, rid, runs in list(steps) + list(later):
             for inp in self.REC[rid]["inputs_per_run"]:
                 if inp.get("type_id"): needed.add(inp["name"]); continue
                 # "any item carrying ..." (e.g. a section's any solid ore): keep only enough stacks to cover it,
@@ -952,16 +982,152 @@ class Engine:
                     keep_ids.add(i["item_id"]); q -= i["quantity"]
         junk = [i for i in items if i["type_name"] in JUNK and i["type_name"] not in needed and i["item_id"] not in keep_ids]
         vol = sum(i.get("volume", 0) for i in junk)
+        if later and (not junk or vol < force_m3): return self.dump_leftovers(items, steps, force_m3, keep)      # not enough: only the current item's are safe
         if not junk or vol < force_m3: self.say(f"hold full: only {vol:.0f} m3 of leftovers to drop, need {force_m3:.0f}"); return
         r = self.call("jettison", item_ids=[str(i["item_id"]) for i in junk])
         self.say(f"hold full: jettisoned {len(junk)} leftover stacks ({vol:.0f} m3) into one can" if not r.get("code")
                  else "jettison refused: " + tidy(r.get("message")))
 
+    def start_steps(self, steps, have, idle, need, prog, pend, t_rid, early=False, hold=()):
+        """Start every planned step the hold covers on the idle facilities, deepest first. Returns (jobs started, whether a job
+        finished meanwhile: collect it before starting more). early = for a later queue item; hold = recipes not to start."""
+        started, again, kg = 0, False, self.by_kg(t_rid)
+        for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
+            if again: break
+            self.check()
+            r = self.REC[rid]
+            n = min(runs, self.can_run(rid, have))
+            if n <= 0 or rid in hold: continue
+            sig = self.input_sig(rid, have)
+            if self._nocover.get((rid, early)) == sig: continue    # refused for this exact cargo already: wait for a change
+            one = r["kind"] != "refine" and self.out_name(rid) in self.capped and not (kg and rid == t_rid)      # fuel counts in any stack
+            if one and early: continue
+            if one:     # past the stack cap: the whole shortfall in ONE job on one facility, or a stack the game ignores
+                if n < runs or runs > max(r["facs"].values()):
+                    msg = (f"{self.out_name(rid)} is in {STACK_CAP}+ stacks: waiting to make {runs} runs as one stack"
+                           + ("" if runs <= max(r["facs"].values()) else f" (more than one job allows: {max(r['facs'].values())})"))
+                    if getattr(self, "_onemsg", None) != msg: self.say(msg); self._onemsg = msg
+                    continue
+            elif r["kind"] != "refine" and n < min(BATCH, runs, max(r["facs"].values())) and self.feeds(r, pend):
+                continue   # more of its input is being refined: wait for a bigger job instead of a run or two
+            # spread the runs over EVERY idle facility that can make it (was: one facility per step per round)
+            free = [(ft, m, mx) for ft, mx in r["facs"].items() for m in self.FAC.get(ft, []) if m in idle]
+            if any(m not in self.far and m not in self.OFF for ft in r["facs"] for m in self.FAC.get(ft, [])):
+                free = [f for f in free if f[1] not in self.far]      # wait for one in reach, even while it is busy
+            while n > 0 and free:
+                self.check()
+                ft, mod, mx = free.pop(0)
+                if one and mx < n: continue                                   # this facility can't take it in one job
+                k = n if one else max(1, min(mx, n, -(-n // (len(free) + 1))))   # an even share, capped by the facility's max runs
+                ids = self.pick_best(mod, rid, k)
+                res = self.start_job(mod, rid, k, ids)
+                cap = re.search(r"at most (\d+)", str(res.get("message") or res)) if not res.get("started") else None
+                if cap and 0 < int(cap.group(1)) < k:      # the game says how many these stacks allow: start that many now
+                    self.say(f"{r['name']} x{k} too many for these stacks: starting x{cap.group(1)}")
+                    k = int(cap.group(1))
+                    res = self.start_job(mod, rid, k, ids)
+                if res.get("started"):
+                    self.say(f"started {r['name']} x{k} on {ft}" + (f" (ahead, for {self.goal[0]})" if early else "")); idle.discard(mod); started += 1
+                    prog["jobs"][mod] = (rid, k); need[rid] = max(0, need.get(rid, 0) - k)
+                    if r["kind"] == "refine": self._job_lost[mod] = (rid, self.lost_of(rid, ids))
+                    self.book(rid, k, have)
+                    n = min(n - k, self.can_run(rid, have))
+                    ready = self.any_ready()                         # also refreshes the Facilities tab after EVERY start
+                    if r["kind"] != "refine" and ready:              # a job finished while this one was being set up:
+                        again = True; break                          # collect it and refill now, not after every start
+                else:
+                    m = str(res.get('message') or res)
+                    if "not even one run" in m:
+                        if self._nocover.get((rid, early)) != sig: self.say(f"{r['name']}: what's here can't cover a run yet: {tidy(m)}")
+                        self._nocover[rid, early] = sig
+                    elif out_of_reach(res):      # the stacks are out of this facility's reach: try the next
+                        if mod not in self.far: self.say(f"{self.NAMES.get(mod, ft)}: out of reach of your cargo, leaving it out")
+                        self.far.add(mod)
+                        if free: continue
+                        if all(m2 in self.far or m2 in self.OFF for f2 in r["facs"] for m2 in self.FAC.get(f2, [])):
+                            self.say(f"{r['name']} refused: every facility that makes it is out of reach of your cargo")
+                            self._nocover[rid, early] = sig      # try again only when the hold changes
+                    else: self.say(f"{r['name']} x{k} refused: {tidy(m)}")
+                    break
+        return started, again
+
+    # ---------- working ahead: idle facilities start on the next queue items ----------
+    def uses(self, rid):
+        """Every material and part that could go into a recipe, all the way down."""
+        out, todo = set(), [rid]; seen = set()
+        while todo:
+            r = todo.pop()
+            if r in seen: continue
+            seen.add(r)
+            for inp in self.REC[r]["inputs_per_run"]:
+                for n in ([inp["name"]] if inp.get("type_id") else [t["type_name"] for t in inp.get("qualifying_types", [])]):
+                    if n not in out: out.add(n); todo += [x for x, _ in self.MAKES.get(n, [])]
+        return out
+
+    def later_items(self, have, pend, lots, J):
+        """The items after the current one, in order: (n, rid, prog, steps, lots before it, may its product be made now).
+        lots = what earlier items leave. Stops at an item that would mix with an unfinished one: its own product or an
+        ingredient is what that one is making, so counting them apart would go wrong."""
+        before = [self.queue[self.at][0]]
+        for n in range(self.at + 1, len(self.queue)):
+            rid, qty = self.queue[n]; T, needs = self.out_name(rid), self.uses(rid)
+            if any(self.out_name(b) == T or self.out_name(b) in needs for b in before): return
+            prog = self.progs.setdefault(n, self.new_prog())
+            left = qty - prog["early"] - sum(self.amount(J.get(m), r, k) for m, (r, k) in prog["jobs"].items() if r == rid)
+            self.goal = (T, self.goals[n] if self.goals else {})
+            steps, after = [], lots
+            if left > (0.5 if self.by_kg(rid) else 1e-6): steps, _, after = self.plan(have, pend, rid, left, lots)
+            yield n, rid, prog, steps, lots, not any(T in self.uses(b) for b in before)
+            before.append(rid); lots = after
+
+    def later_steps(self, items):
+        """The steps later queue items still need, for what not to throw away."""
+        if self.at + 1 >= len(self.queue): return []
+        goal = self.goal
+        try: return [x for _, _, _, st, _, _ in self.later_items(self.plan_have, {}, self.make_lots(self.plan_have, {}), {}) for x in st]
+        finally: self.goal = goal
+
+    def ahead(self, goal, idle, need, short):
+        """Start jobs for later queue items on facilities the current item has no use for now. It only gets what the current
+        item leaves over; while that one still has steps to start, one facility that can run them stays free for it."""
+        idle = set(idle)
+        if not short:
+            for rid in [r for r, n in need.items() if n > 0]:
+                can = [m for ft in self.REC[rid]["facs"] for m in self.FAC.get(ft, []) if m in idle and m not in self.far]
+                if can: idle.discard(can[0])
+        if self.at + 1 >= len(self.queue) or not idle: return 0, False
+        if self.room[1] and self.room[0] < min(50, 0.1 * self.room[1]): return 0, False      # keep room for what is being made
+        mine, total = self.goal, 0
+        J = self.read_jobs()
+        if any(j and j.get("state") == "ready" for m, j in J.items() if m not in self.skip and m not in self.far_job): return 0, True      # collect it first, or it gets made twice
+        _, have = self.read_cargo(); pend = self.pending_of(J)
+        t_rid = self.queue[self.at][0]; T = self.out_name(t_rid)
+        left = goal - self.last_have.get(T, 0) - pend.get(T, 0)
+        lots = self.plan(have, pend, t_rid, left)[2] if left > 1e-6 else self.make_lots(have, pend)
+        stacks = self.items
+        try:
+            for n, rid, prog, steps, free, final in self.later_items(have, pend, lots, J):
+                todo = {}
+                for _, r, k in steps: todo[r] = todo.get(r, 0) + k
+                prog.update(left=todo)
+                q = {}
+                for ls in free.values():
+                    for l in ls:
+                        if l["id"] is not None and l["q"] > 1e-6: q[l["id"]] = q.get(l["id"], 0) + l["q"]
+                self.only, self.items = q, [dict(i, quantity=q[i["item_id"]]) for i in stacks if i["item_id"] in q]
+                mine_have = {}
+                for i in self.items: mine_have[i["type_name"]] = mine_have.get(i["type_name"], 0) + i["quantity"]
+                k, again = self.start_steps(steps, mine_have, idle, todo, prog, pend, rid, True, () if final else (rid,))
+                self.only, self.items = None, stacks; total += k
+                if again or not idle: return total, again
+            return total, False
+        finally: self.only, self.items, self.goal = None, stacks, mine
+
     def build(self, t_rid, qty, minutes=240, keep=False):
         """Build qty of the target. True when done, False when stuck or out of time (Stopped when told to stop)."""
         T_OUT = self.out_name(t_rid)
         items, have = self.read_cargo()
-        start_count = self.last_have.get(T_OUT, 0); goal = start_count + qty
+        start_count = self.last_have.get(T_OUT, 0); early = self.prog["early"]; goal = start_count + qty - early      # early: made while an earlier item was the current one
         kg = self.by_kg(t_rid)
         if kg: self.say(f"target: {qty:,.0f} kg {T_OUT} more, have {start_count:,.0f} kg")
         else: self.say(f"target: {qty} x {T_OUT} (recipe {t_rid} '{self.REC[t_rid]['name']}'), have {start_count:.0f}")
@@ -969,7 +1135,7 @@ class Engine:
         while True:
             self.check()
             J = self.read_jobs()
-            for mod in [m for m in self.prog["jobs"] if m in J and not J[m]]: self.step_ended(mod)   # collected by hand in the game
+            for mod in [m for p in [self.prog] + list(self.progs.values()) for m in p["jobs"] if m in J and not J[m]]: self.step_ended(mod)   # collected by hand in the game
             collected = False
             for mod, j in J.items():
                 if mod in self.skip or mod in self.far_job or not j or j.get("state") != "ready": continue
@@ -977,13 +1143,13 @@ class Engine:
                 if r.get("code"):
                     self.collect_refused(mod, r, items, lambda: self.plan(have, {}, t_rid, qty)[0], keep)
                 else:
-                    collected = True; self.step_ended(mod)
+                    collected = True; self.step_ended(mod, j)
                     self.say("collected", ", ".join(f"{m['quantity']:.0f} {m['type_name']}" for m in j.get("makes", [])[:3]))
             if collected: J = self.read_jobs()
             items, have = self.read_cargo(); done = self.last_have.get(T_OUT, 0)
             if done >= goal - (0.5 if kg else 0):      # half a kg of rounding is not worth another run
                 self.prog.update(finished=True, missing=[])
-                self.say(f"DONE: {done - start_count:,.0f} kg {T_OUT} made" if kg else f"DONE: {done - start_count:.0f} x {T_OUT} built"); return True
+                self.say(f"DONE: {done - start_count + early:,.0f} kg {T_OUT} made" if kg else f"DONE: {done - start_count + early:.0f} x {T_OUT} built"); return True
             pend = self.pending_of(J)
             for n in self.capped - ({T_OUT} if kg else set()):      # small running jobs of a capped type add stacks the game will ignore: count the biggest only
                 big = [m["quantity"] for j in J.values() if j and j.get("state") != "ready" for m in j.get("makes", []) if m["type_name"] == n]
@@ -997,64 +1163,11 @@ class Engine:
             for _, r, n in steps: need[r] = need.get(r, 0) + n
             self.prog.update(left=need, missing=[{"what": w, "short": sh, "hint": h} for w, sh, h, _ in missing])
             idle = {mod for ids in self.FAC.values() for mod in ids if not J.get(mod) and mod not in self.OFF}   # never an offline one
-            started, again = 0, False
-            for d, rid, runs in sorted(steps, key=lambda s: -s[0]):
-                if again: break
-                self.check()
-                r = self.REC[rid]
-                n = min(runs, self.can_run(rid, have))
-                if n <= 0: continue
-                sig = self.input_sig(rid, have)
-                if self._nocover.get(rid) == sig: continue    # refused for this exact cargo already: wait for a change
-                one = r["kind"] != "refine" and self.out_name(rid) in self.capped and not (kg and rid == t_rid)      # fuel counts in any stack
-                if one:     # past the stack cap: the whole shortfall in ONE job on one facility, or a stack the game ignores
-                    if n < runs or runs > max(r["facs"].values()):
-                        msg = (f"{self.out_name(rid)} is in {STACK_CAP}+ stacks: waiting to make {runs} runs as one stack"
-                               + ("" if runs <= max(r["facs"].values()) else f" (more than one job allows: {max(r['facs'].values())})"))
-                        if getattr(self, "_onemsg", None) != msg: self.say(msg); self._onemsg = msg
-                        continue
-                elif r["kind"] != "refine" and n < min(BATCH, runs, max(r["facs"].values())) and self.feeds(r, pend):
-                    continue   # more of its input is being refined: wait for a bigger job instead of a run or two
-                # spread the runs over EVERY idle facility that can make it (was: one facility per step per round)
-                free = [(ft, m, mx) for ft, mx in r["facs"].items() for m in self.FAC.get(ft, []) if m in idle]
-                if any(m not in self.far and m not in self.OFF for ft in r["facs"] for m in self.FAC.get(ft, [])):
-                    free = [f for f in free if f[1] not in self.far]      # wait for one in reach, even while it is busy
-                while n > 0 and free:
-                    self.check()
-                    ft, mod, mx = free.pop(0)
-                    if one and mx < n: continue                                   # this facility can't take it in one job
-                    k = n if one else max(1, min(mx, n, -(-n // (len(free) + 1))))   # an even share, capped by the facility's max runs
-                    ids = self.pick_best(mod, rid, k)
-                    res = self.start_job(mod, rid, k, ids)
-                    cap = re.search(r"at most (\d+)", str(res.get("message") or res)) if not res.get("started") else None
-                    if cap and 0 < int(cap.group(1)) < k:      # the game says how many these stacks allow: start that many now
-                        self.say(f"{r['name']} x{k} too many for these stacks: starting x{cap.group(1)}")
-                        k = int(cap.group(1))
-                        res = self.start_job(mod, rid, k, ids)
-                    if res.get("started"):
-                        self.say(f"started {r['name']} x{k} on {ft}"); idle.discard(mod); started += 1
-                        self.prog["jobs"][mod] = (rid, k); need[rid] = max(0, need.get(rid, 0) - k)
-                        if r["kind"] == "refine": self._job_lost[mod] = (rid, self.lost_of(rid, ids))
-                        self.book(rid, k, have)
-                        n = min(n - k, self.can_run(rid, have))
-                        ready = self.any_ready()                         # also refreshes the Facilities tab after EVERY start
-                        if r["kind"] != "refine" and ready:              # a job finished while this one was being set up:
-                            again = True; break                          # collect it and refill now, not after every start
-                    else:
-                        m = str(res.get('message') or res)
-                        if "not even one run" in m:
-                            if self._nocover.get(rid) != sig: self.say(f"{r['name']}: what's here can't cover a run yet: {tidy(m)}")
-                            self._nocover[rid] = sig
-                        elif out_of_reach(res):      # the stacks are out of this facility's reach: try the next
-                            if mod not in self.far: self.say(f"{self.NAMES.get(mod, ft)}: out of reach of your cargo, leaving it out")
-                            self.far.add(mod)
-                            if free: continue
-                            if all(m2 in self.far or m2 in self.OFF for f2 in r["facs"] for m2 in self.FAC.get(f2, [])):
-                                self.say(f"{r['name']} refused: every facility that makes it is out of reach of your cargo")
-                                self._nocover[rid] = sig      # try again only when the hold changes
-                        else: self.say(f"{r['name']} x{k} refused: {tidy(m)}")
-                        break
-            running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip) or started
+            started, again = self.start_steps(steps, have, idle, need, self.prog, pend, t_rid)
+            if not again and not self.no_ahead: started_ahead, again = self.ahead(goal, idle, need, bool(missing))
+            else: started_ahead = 0
+            later = {m for n, p in self.progs.items() if n > self.at for m in p["jobs"]}      # jobs for later items don't bring this one closer
+            running = any(j and j.get("state") != "ready" for m, j in J.items() if m not in self.skip and m not in later) or started
             if not running and missing:
                 self.last_shopping = self.shopping(missing, items)
                 if time.time() > end:
@@ -1070,16 +1183,24 @@ class Engine:
                 self.waiting = None
             if time.time() > end: self.say("time up"); self.waiting = None; return False
             if again: continue
-            if started: J = self.read_jobs()     # the Facilities tab shows the new jobs now, not next round
+            if started or started_ahead: J = self.read_jobs()     # the Facilities tab shows the new jobs now, not next round
             left = [j.get("seconds_left") or ROUND_S for j in J.values() if j and j.get("state") != "ready"]
             self.wait(max(5, min(ROUND_S, (min(left) + 2) if left else ROUND_S)))
 
     def run_queue(self, queue, minutes=240, keep=False, on_item=None, goals=None):
-        """queue = [(rid, qty)], built in order; stops at the first one that gets stuck. Returns how many finished."""
+        """queue = [(rid, qty)], built in order, with idle facilities already working on the next ones (ahead); stops at the
+        first one that gets stuck. Returns how many finished."""
         self.last_shopping = None; self.progs = {}
         self.far, self.far_job, self._collect_msg = set(), set(), {}      # each run gives them another chance
+        self.queue, self.goals, self.at = list(queue), goals, 0
+        if len(queue) > 1:      # jobs already running that make a later item's product are that item's
+            first = self.out_name(queue[0][0])
+            for mod, j in self.read_jobs().items():
+                n = next((n for n, (r, _) in enumerate(queue) if n and j and j.get("recipe_id") == r and self.out_name(r) != first), None)
+                if n is not None: self.progs.setdefault(n, self.new_prog())["jobs"][mod] = (queue[n][0], j.get("runs") or 1)
         for n, (rid, qty) in enumerate(queue):
-            self.prog = self.progs[n] = self.new_prog()
+            self.at, self.no_ahead = n, False
+            self.prog = self.progs.setdefault(n, self.new_prog())
             self.goal = (self.out_name(rid), goals[n] if goals else {})
             if self.goal[1]: self.say(f"stats wanted for {self.goal[0]}: " + ", ".join(k + (" (top)" if v > 1 else "") for k, v in self.goal[1].items()))
             if on_item: on_item(n)

@@ -289,8 +289,8 @@ function wantHTML(q, i){      // which stats this item should be good at
   const st = statsOf(q.name); if (i !== openQ || !st.length) return '';
   const g = q.goals || {};
   return `<div class="want" data-i="${i}"><div class="chips">${st.map(x => { const w = g[x.name] || 0;
-    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then top priority, then off">${w === 3 ? '★ ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
-    <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = top priority.' : 'None picked: all count the same. Click the ones you want, twice for top priority.'}</span></div>`;
+    return `<button data-stat="${esc(x.name)}" class="${w ? 'w' + w : ''}" title="${x.lower ? 'Lower is better' : 'Higher is better'}. Click: wanted, then must have, then off">${w === 3 ? '★ ' : w ? '✓ ' : ''}${esc(x.name)} ${x.lower ? '↓' : '↑'}</button>`; }).join('')}</div>
+    <span class="alts">${Object.keys(g).length ? 'Only these count when materials are picked. ★ = must have: the plan holds out for the best material you can mine.' : 'None picked: all count the same. Click the ones you want, twice for ★ must have.'}</span></div>`;
 }
 const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg',
   stepOf = name => (targets.find(t => t.name === name) || {}).step || 1;   // fuel is queued by the kg

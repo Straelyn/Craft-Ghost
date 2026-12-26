@@ -466,8 +466,13 @@ def run(kind, fn):
     return {"started": kind}
 
 
+def fresh():
+    """Loaded, and for the facilities the ship has now (it may have merged, detached or been swapped since)."""
+    return ensure_loaded(force=bool(work["loaded"] and E.moved()))
+
+
 def do_plan():
-    if not ensure_loaded(): raise RuntimeError(view["error"])
+    if not fresh(): raise RuntimeError(view["error"])
     P = E.plan_queue(queue_rids(), queue_goals()); E.progs = {}
     work["plan"], work["shopping"] = P, P["shopping"]
     log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
@@ -475,7 +480,7 @@ def do_plan():
 
 def do_max(i, name):
     """The Max button: set a by-the-kg queue entry to everything the hold can make."""
-    if not ensure_loaded(): raise RuntimeError(view["error"])
+    if not fresh(): raise RuntimeError(view["error"])
     q = settings["queue"]
     same = lambda: i < len(settings["queue"]) and settings["queue"][i]["name"] == name
     if not (0 <= i and same()): raise RuntimeError("the queue changed, press Max again")
@@ -497,10 +502,21 @@ def do_build():
     if not q: log("the queue is empty"); return {"text": "the queue is empty", "cls": "bad"}
     P = E.plan_queue(q, goals)        # the Plan tab's checklist for this build, against the hold as it is now
     E.progs = {}; work["plan"], work["shopping"] = P, P["shopping"]
-    done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n), goals=goals)
+    names = [x["name"] for x in settings["queue"]]
+    try:
+        done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n), goals=goals)
+    finally:   # stopped or not: take what is finished off the queue, and what was already made for later items
+        if [x["name"] for x in settings["queue"]] == names:
+            keep = []
+            for n, x in enumerate(settings["queue"]):
+                p = E.progs.get(n) or {}
+                if p.get("finished"): continue
+                if p.get("early"):
+                    x = dict(x, qty=x["qty"] - int(p["early"] / (1 if E.by_kg(q[n][0]) else E.REC[q[n][0]]["outputs_per_run"][0]["per_run"]) + 1e-6))
+                    if x["qty"] < 1: continue
+                keep.append(x)
+            settings["queue"] = keep; save_settings()
     if E.last_shopping: work["shopping"] = E.last_shopping
-    if done:   # take finished items off the queue
-        settings["queue"] = settings["queue"][done:]; save_settings()
     if done >= len(q): return {"text": "queue built", "cls": "good"}
     if E.last_shopping: return {"text": "stuck: short of materials, see Shopping list. Build queue again once you have them", "cls": "bad"}
     return {"text": "build ended before the queue was done: see Log", "cls": "bad"}
