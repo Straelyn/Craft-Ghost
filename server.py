@@ -327,6 +327,8 @@ try:
     settings.update(json.load(open(SETTINGS_FILE, encoding="utf-8")))
 except Exception:
     pass
+_left = settings.pop("resume", None)      # closed in the middle of a build: go on with what was still to make
+if _left and [q["name"] for q in settings["queue"]] == _left.get("names"): settings["queue"] = _left["queue"]
 
 
 def save_settings():
@@ -398,6 +400,7 @@ def queue_rids():
     The queue counts runs (fuel: kg); the engine wants how much to make."""
     out = []
     for q in settings["queue"]:
+        if q["name"] in eng.OPEN_ALL: out.append((eng.OPEN_ALL[q["name"]], 0)); continue
         rid, n = E.find_target(q["name"]), max(1, int(q.get("qty") or 1))
         out.append((rid, n if E.by_kg(rid) else n * E.REC[rid]["outputs_per_run"][0]["per_run"]))
     return out
@@ -411,6 +414,11 @@ def queue_to_runs():
         except Exception: continue
         if not E.by_kg(rid): q["qty"] = max(1, math.ceil(int(q.get("qty") or 1) / E.REC[rid]["outputs_per_run"][0]["per_run"] - 1e-9))
     settings["queue_unit"] = "runs"; save_settings()
+
+
+def queue_opens():
+    """Indexes of the open-ended queue entries: made for as long as there is material and time."""
+    return [n for n, q in enumerate(settings["queue"]) if q.get("open")]
 
 
 def queue_goals():
@@ -427,8 +435,9 @@ def progress():
         for x in ((m.get("job") or {}).get("makes") or []): pend[x["type_name"]] = pend.get(x["type_name"], 0) + x["quantity"]
     out = []
     for q in settings["queue"]:
-        try: rid = E.find_target(q["name"])
-        except Exception: out.append(None); continue
+        try: rid = None if q.get("open") else E.find_target(q["name"])
+        except Exception: rid = None
+        if rid is None: out.append(None); continue
         qty = max(1, int(q.get("qty") or 1)); r = E.REC[rid]
         parts = []
         for inp in r["inputs_per_run"]:
@@ -473,7 +482,7 @@ def fresh():
 
 def do_plan():
     if not fresh(): raise RuntimeError(view["error"])
-    P = E.plan_queue(queue_rids(), queue_goals()); E.progs = {}
+    P = E.plan_queue(queue_rids(), queue_goals(), queue_opens()); E.progs = {}
     work["plan"], work["shopping"] = P, P["shopping"]
     log(f"planned {len(P['items'])} item(s); " + (f"{len(P['shopping']['ores'])} ore(s) to mine" if P["shopping"]["ores"] else "nothing to mine"))
 
@@ -486,7 +495,7 @@ def do_max(i, name):
     if not (0 <= i and same()): raise RuntimeError("the queue changed, press Max again")
     rids = queue_rids(); rid = rids[i][0]
     if not E.by_kg(rid): raise RuntimeError(f"{name} is not made by the kg")
-    kg, more, steps = E.max_kg(rid, rids[:i])
+    kg, more, steps = E.max_kg(rid, [r for n, r in enumerate(rids[:i]) if n not in queue_opens()])
     extra = f"{more:,} kg if it first makes " + ", ".join(f"{E.REC[r]['name']} ×{n}" for _, r, n in steps[:4]) if more else ""
     if kg < 1: return {"text": f"nothing ready for {name}" + (f"; {extra}" if more else ": you don't carry enough for one run"), "cls": "bad"}
     if settings["queue"] is not q or not same(): return {"text": "the queue changed, press Max again", "cls": "bad"}
@@ -495,29 +504,41 @@ def do_max(i, name):
             + (f" ({extra}: type that amount for it)" if more else ""), "cls": "good"}
 
 
+def still_to_make(queue, q, running):
+    """The queue without what the build made (running: or has in a facility now). q = its [(rid, amount)]."""
+    out = []
+    for n, x in enumerate(queue):
+        if x.get("open"): out.append(x); continue      # stays until it is taken off
+        if (E.progs.get(n) or {}).get("finished"): continue
+        per = 1 if E.by_kg(q[n][0]) else E.REC[q[n][0]]["outputs_per_run"][0]["per_run"]
+        left = x["qty"] - int(E.counted(n, running) / per + 1e-6) if n in E.progs else x["qty"]
+        if left >= 1: out.append(dict(x, qty=left))
+    return out
+
+
 def do_build():
     if not ensure_loaded(force=True): raise RuntimeError(view["error"])     # fresh: the ship may have powered up
     if E.all_offline(): raise RuntimeError(POWER_OFF)
-    q, goals = queue_rids(), queue_goals()
+    q, goals, opens = queue_rids(), queue_goals(), queue_opens()
     if not q: log("the queue is empty"); return {"text": "the queue is empty", "cls": "bad"}
-    P = E.plan_queue(q, goals)        # the Plan tab's checklist for this build, against the hold as it is now
+    P = E.plan_queue(q, goals, opens)        # the Plan tab's checklist for this build, against the hold as it is now
     E.progs = {}; work["plan"], work["shopping"] = P, P["shopping"]
     names = [x["name"] for x in settings["queue"]]
-    try:
-        done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n), goals=goals)
-    finally:   # stopped or not: take what is finished off the queue, and what was already made for later items
+    E.settled = set(settings.get("settled") or [])
+    def on_made():      # in case the app is closed in the middle of a build
         if [x["name"] for x in settings["queue"]] == names:
-            keep = []
-            for n, x in enumerate(settings["queue"]):
-                p = E.progs.get(n) or {}
-                if p.get("finished"): continue
-                if p.get("early"):
-                    x = dict(x, qty=x["qty"] - int(p["early"] / (1 if E.by_kg(q[n][0]) else E.REC[q[n][0]]["outputs_per_run"][0]["per_run"]) + 1e-6))
-                    if x["qty"] < 1: continue
-                keep.append(x)
-            settings["queue"] = keep; save_settings()
+            settings["resume"] = {"names": names, "queue": still_to_make(settings["queue"], q, False)}; save_settings()
+    E.on_made = on_made
+    try:
+        done = E.run_queue(q, float(settings["minutes"]), bool(settings["keep"]), on_item=lambda n: work.update(item=n), goals=goals, opens=opens)
+    finally:   # stopped or not: what is made or being made comes off the queue, so building again never makes it twice
+        E.on_made = lambda: None; settings.pop("resume", None)
+        if [x["name"] for x in settings["queue"]] == names:
+            settings["queue"] = still_to_make(settings["queue"], q, True)
+            settings["settled"] = [E._job[m]["job_id"] for p in E.progs.values() for m in p["jobs"] if (E._job.get(m) or {}).get("job_id")]
+        save_settings()
     if E.last_shopping: work["shopping"] = E.last_shopping
-    if done >= len(q): return {"text": "queue built", "cls": "good"}
+    if done >= len(q): return {"text": "time is up: open-ended work stopped" if opens else "queue built", "cls": "good"}
     if E.last_shopping: return {"text": "stuck: short of materials, see Shopping list. Build queue again once you have them", "cls": "bad"}
     return {"text": "build ended before the queue was done: see Log", "cls": "bad"}
 
@@ -626,6 +647,7 @@ class H(BaseHTTPRequestHandler):
                 g = x.get("goals") if isinstance(x.get("goals"), dict) else {}
                 g = {str(k)[:80]: 3 if v == 3 else 1 for k, v in list(g.items())[:20] if v in (1, 3)}
                 if g: q[-1]["goals"] = g
+                if x.get("open") or n in eng.OPEN_ALL: q[-1]["open"] = True
             settings["queue"] = q; save_settings()
             if work["running"] != "build": work["plan"] = None     # a running build keeps its checklist
             r = {"queue": q}

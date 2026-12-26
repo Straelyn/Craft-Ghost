@@ -96,6 +96,7 @@
   .q input.qty::-webkit-inner-spin-button{appearance:none}
   .btn.st{padding:3px 6px;font-size:10px;letter-spacing:.06em;color:var(--silver);border-color:#5f7c7940;flex:none}
   .btn.st.set{color:var(--amber-pale);border-color:#f2b45c88} .btn.st.open{color:var(--hi);border-color:#5ad8d3aa}
+  .q .btn.inf{color:var(--amber-pale);border-color:var(--amber-pale)}
   .gets{padding:0 0 4px 22px;font-size:11px;color:var(--dim)} .gets b{color:var(--amber-pale);font-weight:400}
   .want{padding:2px 0 8px 22px;border-bottom:1px solid var(--line)}
   .want .chips{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px}
@@ -221,7 +222,7 @@
           <span class="seg" id="keep"><button data-v="0" title="Drop leftovers nobody in the plan needs (Olivine, Pyroxene…) into one can">Drop leftovers</button><button data-v="1" title="Never jettison: wait for room">Keep all</button></span>
         </div>
         <div class="row">
-          <span class="lbl">Give up after</span>
+          <span class="lbl" title="How long a build waits for materials, and how long open-ended (∞) items keep going">Time limit</span>
           <span class="seg" id="mins"><button data-v="60">1 h</button><button data-v="240">4 h</button><button data-v="480">8 h</button><button data-v="1440">24 h</button></span>
         </div>
         <div class="msg" id="msg"></div>
@@ -282,6 +283,7 @@ $('find').onfocus = drawPicks;
 const statsOf = name => (targets.find(t => t.name === name) || {}).stats || [];
 const amt = n => fmt(n, n % 1 ? 1 : 0);
 function getsHTML(q){      // the queue counts runs: say what comes out of them
+  if (q.open) return `<div class="gets">${q.name === 'Refine all salvage' ? 'refines salvage, debris and other loot' : q.name === 'Refine all ore' ? 'refines any ore and crude' : 'keeps making it'} until the time is up or you press Stop</div>`;
   const t = targets.find(t => t.name === q.name); if (!t || t.unit === 'kg') return '';
   return `<div class="gets" title="One run makes ${amt(t.per)} ${esc(t.out_unit)}">${fmt(q.qty)} run${q.qty === 1 ? '' : 's'} → <b>${amt(q.qty * t.per)} ${esc(t.out_unit === 'units' && q.qty * t.per === 1 ? 'unit' : t.out_unit)}</b></div>`;
 }
@@ -296,8 +298,10 @@ const byKg = name => (targets.find(t => t.name === name) || {}).unit === 'kg',
   stepOf = name => (targets.find(t => t.name === name) || {}).step || 1;   // fuel is queued by the kg
 function addQ(name){
   const one = stepOf(name);
+  const all = !!(targets.find(t => t.name === name) || {}).open;      // "Refine all ore": always open-ended, once is enough
+  if (all){ if (!queue.some(q => q.name === name)) queue.push({name, qty:1, open:true}); return saveQ(); }
   const last = queue[queue.length-1];
-  if (last && last.name === name) last.qty += one; else queue.push({name, qty:one});
+  if (last && last.name === name && !last.open) last.qty += one; else queue.push({name, qty:one});
   saveQ();
 }
 async function saveQ(){ qDirty = Date.now(); drawQ(); const r = await act({cmd:'queue_set', queue}); if (r.queue) queue = r.queue; drawQ(); }
@@ -314,9 +318,9 @@ function drawQ(){
   const known = new Set(targets.map(t => t.name));
   const cur = S && S.running === 'build' ? S.item : null;
   put($('queue'), queue.length ? queue.map((q, i) => `
-    <div class="q ${i === cur ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
+    <div class="q ${i === cur || (q.open && S && S.running === 'build' && cur == null) ? 'cur' : ''} ${targets.length && !known.has(q.name) ? 'bad' : ''}" data-i="${i}" title="${targets.length && !known.has(q.name) ? 'this ship has no recipe for it' : ''}">
       <span class="n"><span>${i+1}</span></span><span class="nm">${esc(q.name)}</span>
-      <button class="btn ic" data-a="dn" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg less' : 'One run fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span><button class="btn sm" data-a="mx" title="As much as what you carry can make">Max</button>` : `<span class="qty" title="Runs">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg more' : 'One run more'}">+</button>
+      ${q.open ? '' : `<button class="btn ic" data-a="dn" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg less' : 'One run fewer'}">−</button>${byKg(q.name) ? `<input class="qty" type="number" min="1" step="1" value="${q.qty}" title="How many kg to make"><span class="n">kg</span><button class="btn sm" data-a="mx" title="As much as what you carry can make">Max</button>` : `<span class="qty" title="Runs">${q.qty}</span>`}<button class="btn ic" data-a="up" title="${byKg(q.name) ? fmt(stepOf(q.name)) + ' kg more' : 'One run more'}">+</button>`}${(targets.find(t => t.name === q.name) || {}).open ? '<span class="qty">∞</span>' : `<button class="btn ic ${q.open ? 'inf' : ''}" data-a="op" title="${q.open ? 'Open-ended: click to set an amount again' : 'Open-ended: keep making it from what is left over, until the time is up or you press Stop'}">∞</button>`}
       ${statsOf(q.name).length ? `<button class="btn st ${Object.keys(q.goals || {}).length ? 'set' : ''} ${i === openQ ? 'open' : ''}" data-a="st" title="Pick which stats matter: ${esc(Object.keys(q.goals || {}).join(', ') || 'all count the same now')}">Stats${Object.keys(q.goals || {}).length ? ' ' + Object.keys(q.goals).length : ''}</button>` : ''}<button class="btn ic" data-a="mu" title="Move up">▲</button><button class="btn ic" data-a="md" title="Move down">▼</button>
       <button class="btn ic" data-a="rm" title="Remove">✕</button></div>${getsHTML(q)}${wantHTML(q, i)}${progHTML(i)}`).join('')
     : '<div class="empty">Empty. Pick something above to build.</div>');
@@ -335,6 +339,7 @@ $('queue').onclick = e => {
   if (['rm', 'mu', 'md'].includes(a) || a === 'dn' && queue[i].qty <= stepOf(queue[i].name)) openQ = -1;
   if (a === 'mx') { act({cmd:'max', i, name:queue[i].name}).then(r => r.code ? msg(r.message || r.code, 'bad') : (async () => { msg('checking your hold…');
     for (let n = 0; n < 60; n++){ await new Promise(r => setTimeout(r, 700)); await poll(); if (S && S.running !== 'max'){ if (S.last) msg(S.last.text, S.last.cls); return; } } })()); return; }
+  if (a === 'op') queue[i].open = !queue[i].open;
   const one = stepOf(queue[i].name);
   if (a === 'up') queue[i].qty += one;
   if (a === 'dn') { if (queue[i].qty > one) queue[i].qty -= one; else queue.splice(i, 1); }
@@ -413,6 +418,9 @@ function betterHTML(it){
 function planHTML(){
   if (!S.plan) return `<div class="note">No plan yet: press <b>Plan</b>.</div>`;
   return S.plan.items.map((it, i) => {
+    if (it.open) return `<div class="item"><h4><span class="no">${i+1}.</span><span><span class="x">∞</span> ${esc(it.name)}</span><span class="cnt">open-ended</span></h4>
+      ${it.steps.map(stepHTML).join('') || '<div class="note" style="margin:5px 0 0">Uses what the other items leave over, for as long as there is time.</div>'}
+      ${it.missing.map(m => `<div class="step short"><span class="box">!</span><span class="k">short</span><span class="nm">${esc(m.what)}<span class="alts">${esc(m.hint)}</span></span><span class="st">${fmt(m.short, 1)}</span></div>`).join('')}</div>`;
     const n = it.steps.filter(s => s.state === 'done').length, all = it.steps.length, fin = all && n === all;
     return `<div class="item ${fin ? 'fin' : ''}"><h4><span class="no">${i+1}.</span><span><span class="x">${it.unit ? fmt(it.qty) + ' ' + it.unit : amt(it.qty) + ' ×'}</span> ${esc(it.name)}</span>
       <span class="cnt">${it.per > 1 && !it.unit ? fmt(it.qty / it.per) + ' runs · ' : ''}${fin ? '✓ built' : `${n} / ${all} steps`}</span></h4><div class="bar"><i style="width:${all ? n / all * 100 : 0}%"></i></div>
@@ -479,9 +487,9 @@ async function poll(){
   const run = S.running;
   if (prevRun && !run) msg(S.last ? S.last.text : '', S.last ? S.last.cls : '');   // a task ended: say how, not "building…"
   prevRun = run;
-  if (run === 'build') msg(S.waiting ? 'waiting for materials: mine or loot what the Shopping tab shows' : 'building…', S.waiting ? 'warn' : 'good');
+  if (run === 'build') msg(S.waiting === 'waiting for materials' ? 'waiting for materials: mine or loot what the Shopping tab shows' : S.waiting ? S.waiting : 'building…', S.waiting ? 'warn' : 'good');
   $('dot').className = 'dot ' + (S.error ? 'off' : run ? 'busy' : '');
-  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}: see Shopping</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
+  $('conn').innerHTML = S.error ? `<span class="bad">${esc(S.error)}</span>` : run ? (S.waiting ? `<span class="warn">build · ${esc(S.waiting)}${S.waiting === 'waiting for materials' ? ': see Shopping' : ''}</span>` : `<span class="acc">${esc(run)}${run==='build' && S.item!=null ? ' · item ' + (S.item+1) + ' of ' + S.queue.length : ''}…</span>`) : S.warn ? `<span class="warn">${esc(S.warn)}</span>` : (S.t ? (S.system ? `connected · <em>${esc(S.system)}</em>` : 'connected') : 'connecting…');
   const unpaired = /not paired|Pair/.test(S.error || '');
   $('pairb').hidden = !(unpaired || S.pairing.need);
   $('pairb').textContent = unpaired ? 'Pair with game' : 'Pair again (new permission)'; if (S.pairing.running) $('conn').textContent = S.pairing.status;
@@ -498,7 +506,7 @@ async function poll(){
   document.querySelectorAll('#mins button').forEach(b => b.classList.toggle('on', +b.dataset.v === +S.minutes));
   if (Date.now() - qDirty > 3000) queue = S.queue; if (openQ >= queue.length) openQ = -1;
   $('c-shop').textContent = S.shopping ? (S.shopping.ores.length + S.shopping.cant.length || '✓') : '';
-  const steps = S.plan ? S.plan.items.flatMap(i => i.steps) : [];
+  const steps = S.plan ? S.plan.items.filter(i => !i.open).flatMap(i => i.steps) : [];
   const nb = S.plan ? S.plan.items.reduce((n, i) => n + (i.better || []).length, 0) : 0;
   $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length + (nb ? ' ⚠' + nb : '') : '';
   $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
