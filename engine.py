@@ -880,12 +880,19 @@ class Engine:
             return t
         return max(cands, key=lambda c: score(c[2])), score
 
-    def pick_best(self, mod, rid, runs):
+    def fills_right(self, mod, rid, runs, ids, auto, kinds):
+        """Would the game fill the inputs left unnamed with the material the plan chose? auto = {input name: material}."""
+        got = self.ask("preview_recipe", module_id=mod, recipe_id=rid, runs=runs, item_ids=ids)
+        ins = {x.get("name"): x for x in got.get("inputs") or []}
+        return not got.get("code") and all(ins.get(n, {}).get("draws") and all(kinds.get(str(d["item_id"])) == w for d in ins[n]["draws"]) for n, w in auto.items())
+
+    def pick_best(self, mod, rid, runs, leave=True):
         """Choose the stacks for every input so what comes out has the best stats, using the server's own preview.
         The game blends every stack it is given in proportion to size, so for each input it compares each stack
         that can cover the job alone, and when none can, the best ones topped up with the biggest; specific parts
         (a Thruster Chamber stack rolls its own stats too) as well as 'any item carrying' materials."""
         full = self.call("list_recipes", module_id=mod, recipe_id=rid).get("recipes", [{}])[0]; pick = []
+        type_of = {str(x["item_id"]): x.get("type_name") for inp in full.get("inputs_per_run", []) for x in inp.get("stacks", [])}
         if self.only is not None:
             for inp in full.get("inputs_per_run", []):
                 inp["stacks"] = [dict(x, quantity=min(x["quantity"], self.only[x["item_id"]])) for x in inp.get("stacks", []) if self.only.get(x["item_id"], 0) > 1e-6]
@@ -917,11 +924,14 @@ class Engine:
             return [str(s["item_id"]) for s in (best[1] if best else [])]
         # the game sends a named stack to the FIRST input that takes its material (Nest: two C-Salt inputs, and the big
         # C-Salt only fits the second, so naming it is a SlotMismatch). A material an earlier input takes is never
-        # named for a later one: the game fills that input by itself from what is left.
-        inps, claimed = [], set()
+        # named for a later one: the game fills that input by itself from what is left. When that is the very material the plan
+        # chose (Girder: Nickel-iron for both metals), naming another one would spoil the pick, so the input is left to the game.
+        inps, claimed, auto = [], set(), {}
         for inp in full.get("inputs_per_run", []):
             kinds = {inp["name"]} if inp.get("type_id") else {t["type_name"] for t in inp.get("qualifying_types", [])}
-            inps.append(dict(inp, stacks=[x for x in inp.get("stacks", []) if x.get("type_name") not in claimed]))
+            w = self.want_type.get((rid, inp["name"]))
+            if leave and w in claimed and not inp.get("type_id"): auto[inp["name"]] = w
+            inps.append(dict(inp, stacks=[] if inp["name"] in auto else [x for x in inp.get("stacks", []) if x.get("type_name") not in claimed]))
             claimed |= kinds
         for x in inps:      # the material the plan chose for this input, when it covers the job
             w = self.want_type.get((rid, x["name"]))
@@ -947,7 +957,7 @@ class Engine:
             cands = []
             for grp in sets:
                 self.check()
-                key = (rid, inp["name"], grp[0]["item_id"]) if len(grp) == 1 else None
+                key = (rid, inp["name"], grp[0]["item_id"], *auto) if len(grp) == 1 else None
                 if key in self._seen: st = self._seen[key]      # checked before: no new preview
                 else:
                     st = self.preview_stats(mod, rid, runs, pick + [str(x["item_id"]) for x in grp] + rest)
@@ -964,7 +974,10 @@ class Engine:
             what = " + ".join(f"{x['quantity']:,.4g} {x['type_name']}" for x in grp[:3]) + (" …" if len(grp) > 3 else "")
             self.say(f"   best {name}: {what} (of {len(cands)} tried{': ' + diff if diff else ''})")
             pick += ids
-        return list(dict.fromkeys(pick))
+        pick = list(dict.fromkeys(pick))
+        if auto and not self.fills_right(mod, rid, runs, pick, auto, type_of): return self.pick_best(mod, rid, runs, False)      # it would not: name what can be named
+        for n, w in auto.items(): self.say(f"   {re.sub(r'^Any item carrying.*?[·:] *', '', n)}: {w} too (the game fills it in)")
+        return pick
 
     def dump_leftovers(self, items, steps, force_m3, keep, later=()):
         if keep: self.say("hold full and Keep leftovers is on: waiting for room"); return
