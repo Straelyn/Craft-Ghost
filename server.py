@@ -568,7 +568,7 @@ class H(BaseHTTPRequestHandler):
         if path == "/state":
             return self._send(200, json.dumps({
                 "program": PROGRAM, "pairing": pairing, "error": view["error"], "cargo": view["cargo"], "t": view["t"],
-                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"],
+                "jobs": jobs_view(), "running": work["running"], "last": work.get("last"), "progress": progress() if work["loaded"] else [], "waiting": E.waiting if work["running"] == "build" else None, "item": work["item"], "loaded": work["loaded"], "recipes": getattr(E, "rev", None),
                 "queue": settings["queue"], "keep": settings["keep"], "minutes": settings["minutes"],
                 "plan": plan_view(), "shopping": (E.last_shopping if E.waiting and E.last_shopping else work["shopping"]), "log": list(logbuf)[-200:],
                 "version": VERSION, "update": (updater.state["available"] or {}).get("tag"),

@@ -253,15 +253,17 @@ const put = (el, html) => { if (el._html !== html) { el._html = html; el.innerHT
 function msg(t, cls=''){ const m = $('msg'); m.textContent = t || ''; m.className = 'msg ' + cls; }
 
 // ---------- picker ----------
-async function loadTargets(){
+let targetsRev = null;       // which recipe list the picker holds: the server reads it again when the ship changes
+async function loadTargets(rev){
   const r = await (await fetch('/targets')).json();
-  targets = r.targets || []; drawPicks();
+  targets = r.targets || []; if (!r.code) targetsRev = rev; drawPicks();
   if (r.code) msg(r.message || r.code, 'bad');
 }
 function drawPicks(){
-  const f = $('find').value.trim().toLowerCase();
-  $('picks').hidden = !f;                       // a dropdown only while typing: the queue keeps the space
-  const list = targets.filter(t => !f || t.name.toLowerCase().includes(f) || t.recipe.toLowerCase().includes(f)).slice(0, 80);
+  const plain = s => s.toLowerCase().replace(/[\s_-]+/g, '');      // "rail gun" finds Railgun
+  const f = plain($('find').value);
+  $('picks').hidden = !f || document.activeElement !== $('find');                       // a dropdown only while typing: the queue keeps the space
+  const list = targets.filter(t => !f || plain(t.name).includes(f) || plain(t.recipe).includes(f));
   $('picks').innerHTML = list.length ? list.map(t => `<div class="pick" data-n="${esc(t.name)}"><span>${esc(t.name)}</span><i>${esc(t.facs.join(' / '))}</i></div>`).join('')
     : `<div class="empty" style="padding:4px 6px">${targets.length ? 'nothing matches' : 'loading what this ship can build…'}</div>`;
 }
@@ -500,7 +502,7 @@ async function poll(){
   const nb = S.plan ? S.plan.items.reduce((n, i) => n + (i.better || []).length, 0) : 0;
   $('c-plan').textContent = steps.length ? steps.filter(s => s.state === 'done').length + '/' + steps.length + (nb ? ' ⚠' + nb : '') : '';
   $('c-fac').textContent = S.jobs.length ? S.jobs.filter(j => j.state !== 'idle').length + '/' + S.jobs.length : '';
-  if (!targets.length && S.loaded) loadTargets();
+  if (S.loaded && (!targets.length || targetsRev !== S.recipes)) loadTargets(S.recipes);
   drawQ(); drawTabs();
 }
 addEventListener('blur', () => document.body.classList.add('away')); addEventListener('focus', () => document.body.classList.remove('away'));   // nothing moves while you fly

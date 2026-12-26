@@ -12,7 +12,7 @@ Every round of a build:
   4. stop when the target is in cargo, or when nothing can move and ore is missing (it says which)
 When a collect is refused for room, leftovers nobody in the plan needs (Olivine, Pyroxene...) go into ONE can.
 """
-import copy, json, math, re, time, threading
+import copy, json, math, re, time, threading, zlib
 
 FAC_TYPES = ("Emergency Printer", "Emergency Processor", "Assembler", "Emergency Assembler", "Printer", "Matter Processor")
 JUNK = ("Olivine", "Pyroxene", "Iron sulfide", "Serpentine", "Silica", "Salts", "Chromite-spinel")
@@ -198,26 +198,29 @@ class Engine:
     def load(self):
         mods = self.call("list_modules").get("modules")
         if mods is None: raise RuntimeError("could not read the ship's modules")
-        self.FAC, self.REC, self.MAKES, self.NAMES = {}, {}, {}, {}
-        self.OFF = set()              # fitted but offline (a powered-off ship has every module offline)
+        # read into new tables and swap them in at the end: the page may ask for the list while this runs
+        FAC, REC, MAKES, NAMES = {}, {}, {}, {}
+        OFF = set()                   # fitted but offline (a powered-off ship has every module offline)
         for m in mods:
             if m["type_name"] in FAC_TYPES:
-                self.NAMES[m["module_id"]] = m.get("name") or m["type_name"]
+                NAMES[m["module_id"]] = m.get("name") or m["type_name"]
                 if m["module_id"] not in self.skip:
                     # offline ones still list their recipes, so planning works; building needs them online
-                    self.FAC.setdefault(m["type_name"], []).append(m["module_id"])
+                    FAC.setdefault(m["type_name"], []).append(m["module_id"])
                     if not m.get("online", True):
-                        self.OFF.add(m["module_id"])
-        for ft, ids in self.FAC.items():
+                        OFF.add(m["module_id"])
+        for ft, ids in FAC.items():
             got = self.ask("list_recipes", module_id=ids[0])
             if got.get("recipes") is None and got.get("code"):
                 raise RuntimeError(f"could not read what the {ft} makes: {tidy(got.get('message') or got['code'], 120)}")
             for r in got.get("recipes") or []:
-                rr = self.REC.setdefault(r["recipe_id"], dict(r, facs={}))
+                rr = REC.setdefault(r["recipe_id"], dict(r, facs={}))
                 rr["facs"][ft] = r.get("max_runs", 1)
-        for rid, r in self.REC.items():
+        for rid, r in REC.items():
             for o in r["outputs_per_run"]:
-                self.MAKES.setdefault(o["name"], []).append((rid, o["per_run"]))
+                MAKES.setdefault(o["name"], []).append((rid, o["per_run"]))
+        self.FAC, self.REC, self.MAKES, self.NAMES, self.OFF = FAC, REC, MAKES, NAMES, OFF
+        self.rev = f"{len(REC)}:{zlib.crc32(repr(sorted((k, sorted(r['facs'])) for k, r in REC.items())).encode())}"   # changes when the list does
         if self.statbook:      # follow the same recipes the planner uses
             self.statbook.use({n: max(o, key=lambda x: x[1])[0] for n, o in
                                ((n, [x for x in v if self.REC[x[0]]["kind"] != "refine"]) for n, v in self.MAKES.items()) if o})
